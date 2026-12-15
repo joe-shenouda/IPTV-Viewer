@@ -38,6 +38,10 @@ npm run preview    # preview the production build
 npm run lint       # ESLint
 ```
 
+## Deployment
+
+Pushes to main build the app with npm run build and publish dist/ to GitHub Pages through the workflow in .github/workflows/deploy.yml.
+
 ## Usage
 
 1. Open the app (live demo above, or `npm run dev`).
