@@ -5,40 +5,97 @@ const MSG_NATIVE = 'This stream could not be loaded. It may be offline, geo-bloc
 const MSG_CORS = 'Could not load this stream. The server may be offline, or it may not allow playback from a browser (CORS). Try another channel.'
 const MSG_TIMEOUT = 'This stream is not responding (timeout). It may be offline or geo-blocked. Try another channel.'
 const MSG_SEGMENTS = 'The stream started but its video segments could not be loaded (offline, geo-blocked or CORS). Try another channel.'
-const MSG_MEDIA = 'This stream uses a codec or DRM the browser cannot play.'
+const MSG_MEDIA = 'This channel uses an audio or video codec that browsers cannot play (for example MPEG-2 audio or HEVC), or DRM the browser cannot handle. Try another channel or open the stream URL in VLC.'
 
-/**
- * Plays streams in the browser.
- * - HLS (.m3u8): Browser engines with built-in HLS (Safari, newer Chromium) are tried first because
- *   media elements are not subject to CORS; if that fails, hls.js (MSE) is used as a fallback.
- * - Other files (mp4, ...): native <video>.
- * onError receives a human-readable explanation so the UI can stop "Connecting..." and say why.
- */
 export function VideoPlayer(props: { src: string; onPlaying: () => void; onError: (message: string) => void }) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
-  const { src, onPlaying, onError } = props
+  const onPlayingRef = useRef(props.onPlaying)
+  const onErrorRef = useRef(props.onError)
+  const { src } = props
+
+  // Keep the latest callbacks in refs so the player is only re-created when the stream URL changes.
+  useEffect(() => {
+    onPlayingRef.current = props.onPlaying
+  }, [props.onPlaying])
+  useEffect(() => {
+    onErrorRef.current = props.onError
+  }, [props.onError])
 
   useEffect(() => {
     const video = videoRef.current
     if (!video || !src) return
     let destroyed = false
     let hls: Hls | null = null
-    let usingHls = false
     let retriedFragment = false
+    let watchdog: number | null = null
+    let nativeHandlers: { loaded?: () => void; error?: () => void; playing?: () => void } = {}
+    let hlsNativeFallbackUsed = false
+    let mediaResetCount = 0
+
     const fail = (message: string) => {
-      if (!destroyed) onError(message)
+      if (!destroyed) onErrorRef.current(message)
+    }
+    const clearWatchdog = () => {
+      if (watchdog !== null) {
+        window.clearTimeout(watchdog)
+        watchdog = null
+      }
+    }
+    const cleanupHls = () => {
+      if (hls) {
+        try {
+          hls.destroy()
+        } catch {
+          // ignore destroy errors
+        }
+        hls = null
+      }
+    }
+    const removeNativeHandlers = () => {
+      if (nativeHandlers.loaded) video.removeEventListener('loadedmetadata', nativeHandlers.loaded)
+      if (nativeHandlers.error) video.removeEventListener('error', nativeHandlers.error)
+      if (nativeHandlers.playing) video.removeEventListener('playing', nativeHandlers.playing)
+      nativeHandlers = {}
+    }
+    const resetVideo = () => {
+      video.pause()
+      video.removeAttribute('src')
+      video.load()
     }
 
     const isHls = /\.m3u8(\?|$)/i.test(src) || src.toLowerCase().includes('.m3u8')
     const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== ''
 
-    video.pause()
-    video.removeAttribute('src')
-    video.load()
+    resetVideo()
+
+    const startNative = (isHlsStream: boolean) => {
+      removeNativeHandlers()
+      nativeHandlers.loaded = () => {
+        clearWatchdog()
+        if (!destroyed) void video.play().catch(() => { /* NotAllowedError is guarded globally in main.tsx */ })
+      }
+      nativeHandlers.playing = () => clearWatchdog()
+      nativeHandlers.error = () => {
+        clearWatchdog()
+        if (destroyed) return
+        fail(isHlsStream ? MSG_CORS : MSG_NATIVE)
+      }
+      video.addEventListener('loadedmetadata', nativeHandlers.loaded)
+      video.addEventListener('playing', nativeHandlers.playing)
+      video.addEventListener('error', nativeHandlers.error)
+      video.src = src
+      video.load()
+      if (isHlsStream) {
+        // Native HLS can hang without firing an error event (e.g. unsupported MPEG-TS); fail after 8 s.
+        watchdog = window.setTimeout(() => {
+          if (destroyed) return
+          if (video.readyState < 2) fail(MSG_TIMEOUT)
+        }, 8000)
+      }
+    }
 
     const startHlsJs = (): boolean => {
-      if (usingHls || !Hls.isSupported()) return false
-      usingHls = true
+      if (!Hls.isSupported()) return false
       hls = new Hls({
         enableWorker: true,
         lowLatencyMode: false,
@@ -49,26 +106,48 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
         fragLoadingTimeOut: 15000,
         fragLoadingMaxRetry: 2
       })
+      const fallbackToNative = (message: string) => {
+        if (hlsNativeFallbackUsed) {
+          fail(message)
+          return
+        }
+        hlsNativeFallbackUsed = true
+        cleanupHls()
+        if (nativeHls) {
+          resetVideo()
+          startNative(true)
+        } else {
+          fail(message)
+        }
+      }
       hls.on(Hls.Events.MEDIA_ATTACHED, () => {
         if (hls && !destroyed) hls.loadSource(src)
       })
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (destroyed) return
-        void video.play().catch(() => { /* NotAllowedError is guarded globally in main.tsx */ })
+        void video.play().catch(() => { /* guarded globally */ })
       })
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal || destroyed) return
+        if (destroyed) return
         const details = String(data.details ?? '')
+        if (!data.fatal) {
+          // Chromium cannot decode some codecs (e.g. MPEG-2 audio); hls.js keeps resetting the MediaSource forever.
+          if (details === 'mediaSourceRequiresReset' || details === 'bufferAppendError') {
+            mediaResetCount += 1
+            if (mediaResetCount >= 4) fail(MSG_MEDIA)
+          }
+          return
+        }
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
           if (/manifest|levelLoad/i.test(details) && !/TimeOut/i.test(details)) {
-            fail(MSG_CORS)
+            fallbackToNative(MSG_CORS)
           } else if (/TimeOut/i.test(details)) {
-            fail(MSG_TIMEOUT)
+            fallbackToNative(MSG_TIMEOUT)
           } else if (!retriedFragment && hls) {
             retriedFragment = true
             hls.startLoad()
           } else {
-            fail(MSG_SEGMENTS)
+            fallbackToNative(MSG_SEGMENTS)
           }
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           if (!retriedFragment && hls) {
@@ -76,66 +155,36 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
             try {
               hls.recoverMediaError()
             } catch {
-              fail(MSG_MEDIA)
+              fallbackToNative(MSG_MEDIA)
             }
           } else {
-            fail(MSG_MEDIA)
+            fallbackToNative(MSG_MEDIA)
           }
         } else {
-          fail('This stream could not be played in the browser.')
+          fallbackToNative('This stream could not be played in the browser.')
         }
       })
       hls.attachMedia(video)
       return true
     }
 
-    let nativeLoaded: (() => void) | null = null
-    let nativeError: (() => void) | null = null
-
-    if (isHls && nativeHls) {
-      // Built-in HLS first (no CORS restriction on media loads); fall back to hls.js when it fails.
-      nativeLoaded = () => {
-        if (!destroyed) void video.play().catch(() => { /* guarded globally */ })
+    if (isHls) {
+      if (!startHlsJs()) {
+        if (nativeHls) startNative(true)
+        else fail(MSG_NATIVE)
       }
-      nativeError = () => {
-        if (destroyed || usingHls) return
-        if (!startHlsJs()) {
-          fail(nativeHls ? MSG_CORS : MSG_NATIVE)
-        }
-      }
-      video.addEventListener('loadedmetadata', nativeLoaded)
-      video.addEventListener('error', nativeError)
-      video.src = src
-      video.load()
-    } else if (isHls) {
-      if (!startHlsJs()) fail(MSG_NATIVE)
     } else {
-      nativeLoaded = () => {
-        if (!destroyed) void video.play().catch(() => { /* guarded globally */ })
-      }
-      nativeError = () => {
-        if (destroyed || usingHls) return
-        fail(MSG_NATIVE)
-      }
-      video.addEventListener('loadedmetadata', nativeLoaded)
-      video.addEventListener('error', nativeError)
-      video.src = src
-      video.load()
+      startNative(false)
     }
 
     return () => {
       destroyed = true
-      if (nativeLoaded) video.removeEventListener('loadedmetadata', nativeLoaded)
-      if (nativeError) video.removeEventListener('error', nativeError)
-      if (hls) {
-        hls.destroy()
-        hls = null
-      }
-      video.pause()
-      video.removeAttribute('src')
-      video.load()
+      clearWatchdog()
+      removeNativeHandlers()
+      cleanupHls()
+      resetVideo()
     }
-  }, [src, onPlaying, onError])
+  }, [src])
 
   return (
     <video
@@ -143,7 +192,7 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
       controls
       playsInline
       className="h-full w-full bg-black"
-      onPlaying={onPlaying}
+      onPlaying={() => onPlayingRef.current()}
     />
   )
 }

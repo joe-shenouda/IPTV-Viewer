@@ -3,6 +3,7 @@ import { useDropzone } from 'react-dropzone'
 import { VideoPlayer } from './components/VideoPlayer'
 import { Tv, Upload, Film, Star, Search, AlertTriangle, ExternalLink } from 'lucide-react'
 import { parseM3U, channelGroupKey, groupChannels, type Channel, type GroupMode } from './lib/m3u'
+import { buildRelayUrl, isValidRelayTemplate, RELAY_STORAGE_KEY } from './lib/relay'
 
 const FAVORITES_KEY = 'iptv-favorites-v1'
 const ITEM_HEIGHT = 52
@@ -71,6 +72,19 @@ function App() {
   const [probedOk, setProbedOk] = useState('')
   const [streamPhase, setStreamPhase] = useState<'idle' | 'connecting' | 'playing'>('idle')
   const [slowStream, setSlowStream] = useState(false)
+  const [relayTemplate, setRelayTemplate] = useState<string>(() => {
+    try {
+      return localStorage.getItem(RELAY_STORAGE_KEY) ?? ''
+    } catch {
+      return ''
+    }
+  })
+  const [relayInput, setRelayInput] = useState<string>(relayTemplate)
+  const [relayActive, setRelayActive] = useState(false)
+  const [relayTried, setRelayTried] = useState(false)
+  const [relayFailed, setRelayFailed] = useState(false)
+  const [relayFailMessage, setRelayFailMessage] = useState('')
+  const [relayError, setRelayError] = useState('')
   const probeSeq = useRef(0)
   const listRef = useRef<HTMLDivElement>(null)
   const activeSource = SOURCES.find((s) => s.id === sourceId) ?? null
@@ -82,6 +96,10 @@ function App() {
     setCopiedUrl('')
     setBlockedMixed(false)
     setProbedOk('')
+    setRelayActive(false)
+    setRelayTried(false)
+    setRelayFailed(false)
+    setRelayFailMessage('')
     setSlowStream(false)
     setStreamPhase(channel ? 'connecting' : 'idle')
     probeSeq.current += 1
@@ -97,10 +115,20 @@ function App() {
         ok = false
       }
       if (probeSeq.current !== seq) return
-      if (ok) setProbedOk(channel.url)
-      else setBlockedMixed(true)
+      if (ok) {
+        setProbedOk(channel.url)
+        return
+      }
+      // No https version: use the optional HTTPS relay for http:// channels when one is configured.
+      const relayUrl = relayTemplate.trim() ? buildRelayUrl(relayTemplate, channel.url) : ''
+      if (relayUrl) {
+        setRelayTried(true)
+        setRelayActive(true)
+      } else {
+        setBlockedMixed(true)
+      }
     })()
-  }, [])
+  }, [relayTemplate])
 
   const processM3UContent = useCallback((content: string, sourceLabel: string) => {
     const newChannels = parseM3U(content)
@@ -208,10 +236,65 @@ function App() {
   }, [])
 
   const handlePlayerError = useCallback((message: string) => {
+    const hasRelay = relayTemplate.trim() !== ''
+    if (currentChannel && hasRelay && !relayActive && !relayTried) {
+      // Direct playback failed (mixed content probe, CORS, timeout, ...): retry once through the HTTPS relay.
+      setRelayTried(true)
+      setRelayActive(true)
+      setRelayFailed(false)
+      setRelayFailMessage('')
+      setStreamPhase('connecting')
+      return
+    }
     setStreamPhase('idle')
-    if (currentChannel && isMixedContent(currentChannel.url)) setBlockedMixed(true)
-    else setPlayError(message)
-  }, [currentChannel])
+    if (currentChannel && isMixedContent(currentChannel.url)) {
+      if (relayActive) {
+        setRelayActive(false)
+        setRelayFailed(true)
+        setRelayFailMessage(message)
+      }
+      setBlockedMixed(true)
+      return
+    }
+    if (relayActive) {
+      setRelayActive(false)
+      setPlayError(message + ' (The HTTPS relay was tried as well and returned the same problem.)')
+      return
+    }
+    setPlayError(message)
+  }, [currentChannel, relayActive, relayTried, relayTemplate])
+
+  const saveRelay = () => {
+    const value = relayInput.trim()
+    if (!value) {
+      clearRelay()
+      return
+    }
+    if (!isValidRelayTemplate(value, window.location.protocol)) {
+      setRelayError(window.location.protocol === 'https:'
+        ? 'Enter an https:// relay URL - an http:// relay would be blocked on this https page.'
+        : 'Enter a valid relay URL, for example https://your-worker.workers.dev/?url={url}')
+      return
+    }
+    setRelayError('')
+    setRelayTemplate(value)
+    try {
+      localStorage.setItem(RELAY_STORAGE_KEY, value)
+    } catch {
+      // storage unavailable: the relay stays active for this session
+    }
+  }
+
+  const clearRelay = () => {
+    setRelayInput('')
+    setRelayTemplate('')
+    setRelayError('')
+    try {
+      localStorage.removeItem(RELAY_STORAGE_KEY)
+    } catch {
+      // ignore
+    }
+  }
 
   const copyStreamUrl = async (url: string) => {
     try {
@@ -365,6 +448,30 @@ function App() {
               </ul>
             )}
           </div>
+          <details className="border-t border-gray-700 px-3 py-2 text-[11px] text-gray-400">
+            <summary className="cursor-pointer select-none hover:text-gray-200">HTTPS relay for http:// channels{relayTemplate ? ' (configured)' : ''}</summary>
+            <div className="mt-2 space-y-2">
+              <p>
+                Optional. Browsers block http:// streams on an https page. Deploy the free Cloudflare Worker in <code>worker/</code> of this
+                repository (or paste the URL of your own relay that supports <code>?url=</code>) and save it here: http:// channels are then
+                loaded through your relay over https.
+              </p>
+              <input
+                value={relayInput}
+                onChange={(e) => setRelayInput(e.target.value)}
+                placeholder="https://your-worker.workers.dev/?url={url}"
+                aria-label="HTTPS relay URL"
+                spellCheck={false}
+                className="w-full rounded bg-gray-700 px-2 py-1.5 text-xs text-white outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" onClick={saveRelay} className="rounded bg-blue-500 px-2 py-1 text-xs text-white hover:bg-blue-600">Save relay</button>
+                <button type="button" onClick={clearRelay} className="rounded bg-gray-700 px-2 py-1 text-xs text-white hover:bg-gray-600">Clear</button>
+              </div>
+              {relayError && <p className="text-red-300">{relayError}</p>}
+              {relayTemplate && <p className="break-all text-emerald-300">Active relay: {relayTemplate}</p>}
+            </div>
+          </details>
           <div className="p-2 border-t border-gray-700 text-[11px] text-gray-400">
             <span className="mr-1">Source repos:</span>
             {REPO_LINKS.map((link, i) => (
@@ -385,9 +492,14 @@ function App() {
                   <AlertTriangle className="mx-auto mb-3 w-10 h-10 text-yellow-400" />
                   <p className="text-xl font-semibold mb-2">This stream is only available over http://</p>
                   <p className="text-gray-400 text-sm">
-                    &quot;{currentChannel.name}&quot; points to a plain http:// URL. Browsers block http streams on an https page (mixed content), and the stream did not answer on https either.
-                    Pick another channel (turn on <strong>HTTPS only</strong> to hide these), or copy the URL into VLC, which is not limited by the browser.
+                    &quot;{currentChannel.name}&quot; points to a plain http:// URL. Browsers block http streams on an https page (mixed content)
+                    {relayFailed
+                      ? ', and the HTTPS relay could not load it either. Check the relay URL in the sidebar or try another channel.'
+                      : ', and the stream did not answer on https either. Pick another channel, add an HTTPS relay in the sidebar (Cloudflare Worker included in the repo) to play http:// channels over https, or copy the URL into VLC, which is not limited by the browser.'}
                   </p>
+                  {relayFailed && relayFailMessage && (
+                    <p className="mt-2 text-xs text-red-300">Relay error: {relayFailMessage}</p>
+                  )}
                   <p className="text-gray-500 text-xs mt-2 break-all">{currentChannel.url}</p>
                   <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                     <button
@@ -408,7 +520,7 @@ function App() {
                   </div>
                 </div>
               </div>
-            ) : isMixedContent(currentChannel.url) && probedOk !== currentChannel.url ? (
+            ) : isMixedContent(currentChannel.url) && probedOk !== currentChannel.url && !relayActive ? (
               <div className="flex h-full items-center justify-center p-8 text-center">
                 <div className="max-w-md">
                   <p className="text-lg font-semibold mb-1">Checking https availability…</p>
@@ -431,7 +543,9 @@ function App() {
                 )}
                 <div className="absolute inset-0">
                   <VideoPlayer
-                    src={isMixedContent(currentChannel.url) ? toHttps(currentChannel.url) : currentChannel.url}
+                    src={isMixedContent(currentChannel.url)
+                      ? (relayActive ? buildRelayUrl(relayTemplate, currentChannel.url) : toHttps(currentChannel.url))
+                      : currentChannel.url}
                     onPlaying={handlePlaying}
                     onError={handlePlayerError}
                   />
