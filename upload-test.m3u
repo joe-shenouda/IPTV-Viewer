@@ -1,0 +1,5 @@
+#EXTM3U
+#EXTINF:-1 group-title="News",Uploaded One
+https://example.com/a.m3u8
+#EXTINF:-1 group-title="Sports",Uploaded Two
+https://example.com/b.m3u8

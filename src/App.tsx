@@ -1,8 +1,8 @@
-import { useState, useCallback, useMemo, useRef, useEffect } from 'react'
+import { useState, useCallback, useRef, useEffect } from 'react'
 import { useDropzone } from 'react-dropzone'
 import { VideoPlayer } from './components/VideoPlayer'
 import { Tv, Upload, Film, Star, Search, AlertTriangle, ExternalLink } from 'lucide-react'
-import { parseM3U, type Channel } from './lib/m3u'
+import { parseM3U, channelGroupKey, groupChannels, type Channel, type GroupMode } from './lib/m3u'
 
 const FAVORITES_KEY = 'iptv-favorites-v1'
 const ITEM_HEIGHT = 52
@@ -13,14 +13,17 @@ interface PlaylistSource {
   group: string
   label: string
   url: string
+  groupMode: GroupMode
+  groupLabel: string
+  groupLabelPlural: string
 }
 
 const SOURCES: PlaylistSource[] = [
-  { id: 'all', group: 'iptv-org', label: 'All Channels', url: 'https://iptv-org.github.io/iptv/index.m3u' },
-  { id: 'category', group: 'iptv-org', label: 'Grouped by Category', url: 'https://iptv-org.github.io/iptv/index.category.m3u' },
-  { id: 'country', group: 'iptv-org', label: 'Grouped by Country', url: 'https://iptv-org.github.io/iptv/index.country.m3u' },
-  { id: 'language', group: 'iptv-org', label: 'Grouped by Language', url: 'https://iptv-org.github.io/iptv/index.language.m3u' },
-  { id: 'movies', group: 'iptv-org', label: 'Movies', url: 'https://iptv-org.github.io/iptv/categories/movies.m3u' },
+  { id: 'all', group: 'iptv-org', label: 'All Channels', url: 'https://iptv-org.github.io/iptv/index.m3u', groupMode: 'category', groupLabel: 'Category', groupLabelPlural: 'categories' },
+  { id: 'category', group: 'iptv-org', label: 'Grouped by Category', url: 'https://iptv-org.github.io/iptv/index.category.m3u', groupMode: 'category', groupLabel: 'Category', groupLabelPlural: 'categories' },
+  { id: 'country', group: 'iptv-org', label: 'Grouped by Country', url: 'https://iptv-org.github.io/iptv/index.country.m3u', groupMode: 'country', groupLabel: 'Country', groupLabelPlural: 'countries' },
+  { id: 'language', group: 'iptv-org', label: 'Grouped by Language', url: 'https://iptv-org.github.io/iptv/index.language.m3u', groupMode: 'language', groupLabel: 'Language', groupLabelPlural: 'languages' },
+  { id: 'movies', group: 'iptv-org', label: 'Movies', url: 'https://iptv-org.github.io/iptv/categories/movies.m3u', groupMode: 'movieCountry', groupLabel: 'Country', groupLabelPlural: 'countries' },
 ]
 
 const DEFAULT_SOURCE = SOURCES[0]
@@ -56,13 +59,13 @@ function App() {
   const [channels, setChannels] = useState<Channel[]>([])
   const [currentChannel, setCurrentChannel] = useState<Channel | null>(null)
   const [sourceId, setSourceId] = useState<string>(DEFAULT_SOURCE.id)
+  const [group, setGroup] = useState('')
   const [status, setStatus] = useState('')
   const [search, setSearch] = useState('')
   const [favorites, setFavorites] = useState<Set<string>>(() => loadFavorites())
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const [playError, setPlayError] = useState('')
   const [scrollTop, setScrollTop] = useState(0)
-  const [httpsOnly, setHttpsOnly] = useState<boolean>(() => typeof window !== 'undefined' && window.location.protocol === 'https:')
   const [copiedUrl, setCopiedUrl] = useState('')
   const [blockedMixed, setBlockedMixed] = useState(false)
   const [probedOk, setProbedOk] = useState('')
@@ -70,6 +73,7 @@ function App() {
   const [slowStream, setSlowStream] = useState(false)
   const probeSeq = useRef(0)
   const listRef = useRef<HTMLDivElement>(null)
+  const activeSource = SOURCES.find((s) => s.id === sourceId) ?? null
 
   // Selecting a channel: for http:// streams on an https page, first probe whether the same stream answers on https://.
   const activateChannel = useCallback((channel: Channel | null) => {
@@ -101,6 +105,7 @@ function App() {
   const processM3UContent = useCallback((content: string, sourceLabel: string) => {
     const newChannels = parseM3U(content)
     setChannels(newChannels)
+    setGroup('')
     // Do not auto-select or auto-play a channel: browsers block play() without a user gesture
     // (NotAllowedError). Playback starts when the user clicks a channel or presses play.
     setCurrentChannel(null)
@@ -156,6 +161,7 @@ function App() {
     const reader = new FileReader()
     reader.onload = (e) => {
       const content = e.target?.result as string
+      setSourceId('upload')
       processM3UContent(content, file.name)
     }
     reader.readAsText(file)
@@ -177,17 +183,17 @@ function App() {
     })
   }
 
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return channels.filter((c) => {
-      if (httpsOnly && isInsecureUrl(c.url)) return false
-      if (favoritesOnly && !favorites.has(c.url)) return false
-      if (q && !c.name.toLowerCase().includes(q)) return false
-      return true
-    })
-  }, [channels, favorites, favoritesOnly, httpsOnly, search])
+  const groupMode: GroupMode = activeSource?.groupMode ?? 'none'
+  const groups = groupChannels(channels, groupMode)
 
-  const insecureCount = useMemo(() => channels.filter((c) => isInsecureUrl(c.url)).length, [channels])
+  const searchQuery = search.trim().toLowerCase()
+  const filtered = channels.filter((c) => {
+    if (group && groupMode !== 'none' && channelGroupKey(c, groupMode) !== group) return false
+    if (favoritesOnly && !favorites.has(c.url)) return false
+    if (searchQuery && !c.name.toLowerCase().includes(searchQuery)) return false
+    return true
+  })
+
 
   const total = filtered.length
   const start = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - 5)
@@ -277,6 +283,22 @@ function App() {
                 className="w-full pl-8 pr-2 py-1.5 rounded bg-gray-700 text-sm outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
+            {activeSource && groupMode !== 'none' && groups.length > 0 && (
+              <label className="flex items-center gap-2 text-xs text-gray-400">
+                <span className="shrink-0">{activeSource.groupLabel}</span>
+                <select
+                  aria-label={'Filter by ' + activeSource.groupLabel.toLowerCase()}
+                  value={group}
+                  onChange={(e) => { setGroup(e.target.value); resetScroll(); if (listRef.current) listRef.current.scrollTop = 0 }}
+                  className="w-full rounded bg-gray-700 px-2 py-1.5 text-sm text-white outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="">All {activeSource.groupLabelPlural} ({channels.length.toLocaleString()})</option>
+                  {groups.map((g) => (
+                    <option key={g.name} value={g.name}>{g.name} ({g.count.toLocaleString()})</option>
+                  ))}
+                </select>
+              </label>
+            )}
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -286,19 +308,7 @@ function App() {
               >
                 <Star className="w-3 h-3 mr-1" /> Favourites only ({favorites.size})
               </button>
-              <button
-                type="button"
-                onClick={() => { setHttpsOnly((v) => !v); resetScroll(); if (listRef.current) listRef.current.scrollTop = 0 }}
-                aria-pressed={httpsOnly}
-                title="Hide channels that use plain http:// because browsers block them on an https page"
-                className={'text-xs px-2 py-1 rounded ' + (httpsOnly ? 'bg-emerald-500 text-gray-900' : 'bg-gray-700 text-gray-200 hover:bg-gray-600')}
-              >
-                HTTPS only
-              </button>
             </div>
-            {httpsOnly && insecureCount > 0 && (
-              <p className="text-[11px] text-amber-300/90">Hiding {insecureCount.toLocaleString()} http:// channel(s) that browsers block on an https page.</p>
-            )}
             {status && <p className="text-xs text-gray-400" role="status">{status}</p>}
           </div>
           <div
@@ -336,7 +346,7 @@ function App() {
                           <span className="w-6 h-6 mr-2 shrink-0" />
                         )}
                         <span className="truncate font-medium">{channel.name}</span>
-                        {!httpsOnly && isInsecureUrl(channel.url) && (
+                        {isInsecureUrl(channel.url) && (
                           <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] uppercase text-amber-300">http</span>
                         )}
                       </button>

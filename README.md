@@ -10,6 +10,7 @@ A full-screen web TV viewer for M3U playlists. Open the page, pick one of the bu
 
 - **Preloaded on open** - the viewer starts by loading the **iptv-org All Channels** playlist (about 11,500 channels), so the channel list is ready immediately without clicking anything.
 - **Playlist source picker** - a dropdown lists only the **iptv-org/iptv** playlists: All Channels (`index.m3u`), Grouped by Category (`index.category.m3u`), Grouped by Country (`index.country.m3u`), Grouped by Language (`index.language.m3u`) and Movies (`categories/movies.m3u`). A link to `iptv-org/iptv` sits at the bottom of the sidebar.
+- **Group navigation** - a second dropdown in the sidebar lets you pick your country (e.g. Netherlands (155)), language (e.g. Dutch (184)) or category (e.g. News (1,080)) with channel counts next to every option; Movies are grouped by country derived from each channel's `tvg-id` (e.g. United States (197)). Search, favourites and the virtualised list all work inside the selected group, and the group resets when you switch source.
 - **Quick buttons** - **TV** loads iptv-org All Channels, **Movies** loads the movie category.
 - **Bring your own playlist** - drag and drop (or browse) any `.m3u` file. It is read locally in your browser with `FileReader`; the file is never uploaded.
 - **M3U parsing with channel metadata** - reads `#EXTINF` lines for the channel name and `tvg-logo` icon, plus the stream URL on the following line.
@@ -17,8 +18,7 @@ A full-screen web TV viewer for M3U playlists. Open the page, pick one of the bu
 - **Channel sidebar** - shows logos and names, highlights the active channel and lets you switch with one click. The list is virtualised, so even the full iptv-org playlist (thousands of channels) only renders about 50 rows at a time.
 - **Search** - filter channels by name as you type.
 - **Favourites** - star any channel; favourites are stored in `localStorage` and the **Favourites only** button filters the list to them.
-- **HTTPS-only filter (on by default on the https site)** - browsers block `http://` media on an `https` page (mixed content), so on GitHub Pages the list hides those channels and tells you how many were hidden. The filter is a toggle: switch it off to see the full list (each `http://` channel gets an `http` badge).
-- **Smart handling of `http://` streams on https** - when an `http://` channel is selected (filter off), the viewer first probes the `https://` version of the same URL for up to 4 seconds; if it answers, that plays. If it does not, you get a plain-language explanation with **Copy stream URL** (for VLC) and **Open http URL in new tab** instead of a silent black screen. Streams that fail to load show an error banner with the likely reasons.
+- **`http://` channels on the https site** - every playlist entry is listed (an `http` badge marks `http://` ones). Browsers block `http://` media on an `https` page (mixed content), so when such a channel is selected the viewer first probes the `https://` version of the same URL for up to 4 seconds; if it answers, that plays. If it does not, you get a plain-language explanation with **Copy stream URL** (for VLC) and **Open http URL in new tab**. Streams that fail to load show an error banner with the likely reasons.
 - **Working player with clear errors** - `src/components/VideoPlayer.tsx` plays `.m3u8` (HLS) streams by first trying the browser's built-in HLS support (no CORS restriction on media loads) and falling back to **hls.js**; other files play natively. A stream that cannot be loaded stops the spinner and shows the reason (offline, CORS-restricted server, timeout, unsupported codec) instead of sitting at "Connecting..." forever.
 - **Dark, full-screen interface** built with React 19 and Tailwind CSS 4.
 
@@ -37,8 +37,7 @@ All of these are public URLs served with `Access-Control-Allow-Origin: *`, so th
 - The M3U parser lives in `src/lib/m3u.ts` as a pure function (`parseM3U(content)`) and is covered by unit tests (`npm test`, Node's built-in test runner).
 - If a playlist cannot be downloaded (offline, rate-limited) the status line under the search box says so instead of clearing the list silently.
 - Browsers block `http://` media on an `https` page. The live GitHub Pages site is https, so `http://` streams cannot play there directly. How the app copes:
-  - **HTTPS only** is enabled by default when the page is served over https and hides `http://` channels (with a note showing how many are hidden).
-  - With the filter off, selecting an `http://` channel probes the `https://` version for up to 4 s and plays it if it answers; otherwise it shows the copy/open fallback.
+  - All channels stay in the list (an `http` badge marks `http://` entries). Selecting an `http://` channel probes the `https://` version for up to 4 s and plays it if it answers; otherwise it shows the copy/open fallback.
   - Run `npm run dev` (http://localhost:5173) to play `http://` streams locally without mixed-content blocking.
   - Roughly: iptv-org All Channels is ~81% https (9,339 of 11,525) and Movies ~71% https (534 of 756).
 
@@ -100,7 +99,7 @@ index.html            Vite entry page
 src/main.tsx          React bootstrap
 src/App.tsx           Playlist loading, source picker, virtualised channel list, search, favourites
 src/components/VideoPlayer.tsx  HLS (built-in first, then hls.js) + native playback with error reporting
-src/lib/m3u.ts        Pure M3U parser + Channel type (unit tested)
+src/lib/m3u.ts        Pure M3U parser (name, logo, group-title, tvg-id) + grouping helpers (unit tested)
 tests/m3u.test.ts     Parser unit tests (node --test)
 src/index.css         Tailwind import + base styles
 vite.config.ts        Vite + React plugin config
