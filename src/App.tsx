@@ -1,6 +1,6 @@
 import { useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import { useDropzone } from 'react-dropzone'
-import ReactPlayer from 'react-player'
+import { VideoPlayer } from './components/VideoPlayer'
 import { Tv, Upload, Film, Star, Search, AlertTriangle, ExternalLink } from 'lucide-react'
 import { parseM3U, type Channel } from './lib/m3u'
 
@@ -21,20 +21,12 @@ const SOURCES: PlaylistSource[] = [
   { id: 'country', group: 'iptv-org', label: 'Grouped by Country', url: 'https://iptv-org.github.io/iptv/index.country.m3u' },
   { id: 'language', group: 'iptv-org', label: 'Grouped by Language', url: 'https://iptv-org.github.io/iptv/index.language.m3u' },
   { id: 'movies', group: 'iptv-org', label: 'Movies', url: 'https://iptv-org.github.io/iptv/categories/movies.m3u' },
-  { id: 'dazui-china', group: 'Community lists', label: 'imDazui/Tvlist - China', url: 'https://raw.githubusercontent.com/imDazui/Tvlist-awesome-m3u-m3u8/master/m3u/china.m3u' },
-  { id: 'dazui-cctv', group: 'Community lists', label: 'imDazui/Tvlist - CCTV', url: 'https://raw.githubusercontent.com/imDazui/Tvlist-awesome-m3u-m3u8/master/m3u/CCTV.m3u' },
-  { id: 'dazui-mytv', group: 'Community lists', label: 'imDazui/Tvlist - MyTVlist', url: 'https://raw.githubusercontent.com/imDazui/Tvlist-awesome-m3u-m3u8/master/m3u/MyTVlist.m3u8' },
-  { id: 'dazui-3100', group: 'Community lists', label: 'imDazui/Tvlist - 3100 sources', url: 'https://raw.githubusercontent.com/imDazui/Tvlist-awesome-m3u-m3u8/master/m3u/' + encodeURIComponent('3100个全部有效.m3u8') },
-  { id: 'teleonline', group: 'Community lists', label: 'teleonline/listas - Spanish FTA (tv.m3u8)', url: 'https://raw.githubusercontent.com/teleonline/listas/main/tv.m3u8' },
 ]
 
 const DEFAULT_SOURCE = SOURCES[0]
-const SOURCE_GROUPS = ['iptv-org', 'Community lists']
+const SOURCE_GROUPS = ['iptv-org']
 const REPO_LINKS = [
   { label: 'iptv-org/iptv', url: 'https://github.com/iptv-org/iptv' },
-  { label: 'imDazui/Tvlist', url: 'https://github.com/imDazui/Tvlist-awesome-m3u-m3u8' },
-  { label: 'dongyubin/IPTV', url: 'https://github.com/dongyubin/IPTV' },
-  { label: 'teleonline/listas', url: 'https://github.com/teleonline/listas' },
 ]
 
 function loadFavorites(): Set<string> {
@@ -204,6 +196,16 @@ function App() {
   const selectChannel = (channel: Channel) => {
     activateChannel(channel)
   }
+
+  const handlePlaying = useCallback(() => {
+    setStreamPhase('playing')
+  }, [])
+
+  const handlePlayerError = useCallback((message: string) => {
+    setStreamPhase('idle')
+    if (currentChannel && isMixedContent(currentChannel.url)) setBlockedMixed(true)
+    else setPlayError(message)
+  }, [currentChannel])
 
   const copyStreamUrl = async (url: string) => {
     try {
@@ -417,19 +419,13 @@ function App() {
                     </span>
                   </div>
                 )}
-                <ReactPlayer
-                  url={isMixedContent(currentChannel.url) ? toHttps(currentChannel.url) : currentChannel.url}
-                  playing
-                  controls
-                  width="100%"
-                  height="100%"
-                  onPlaying={() => setStreamPhase('playing')}
-                  onError={() => {
-                    setStreamPhase('idle')
-                    if (isMixedContent(currentChannel.url)) setBlockedMixed(true)
-                    else setPlayError('This stream could not be loaded. It may be offline, geo-blocked, or use a codec or DRM the browser cannot play.')
-                  }}
-                />
+                <div className="absolute inset-0">
+                  <VideoPlayer
+                    src={isMixedContent(currentChannel.url) ? toHttps(currentChannel.url) : currentChannel.url}
+                    onPlaying={handlePlaying}
+                    onError={handlePlayerError}
+                  />
+                </div>
               </div>
             )
           ) : (
