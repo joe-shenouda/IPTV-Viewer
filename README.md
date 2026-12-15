@@ -4,6 +4,8 @@ A full-screen web TV viewer for M3U playlists. Open the page, pick one of the bu
 
 **Live demo:** https://joe-shenouda.github.io/IPTV-Viewer/
 
+![IPTV-Viewer screenshot](screenshot.png)
+
 ## Features
 
 - **One-click playlists** - the **TV** button loads a public all-in-one M3U list; **Movies** loads the movie category from the `iptv-org` public playlist.
