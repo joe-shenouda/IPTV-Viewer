@@ -1,94 +1,183 @@
-import React, { useState, useCallback } from 'react'
+import { useState, useCallback, useMemo, useRef, useEffect } from 'react'
 import { useDropzone } from 'react-dropzone'
 import ReactPlayer from 'react-player'
-import { Tv, Upload, Film } from 'lucide-react'
+import { Tv, Upload, Film, Star, Search, AlertTriangle, ExternalLink } from 'lucide-react'
+import { parseM3U, type Channel } from './lib/m3u'
 
-interface Channel {
-  name: string
+const FAVORITES_KEY = 'iptv-favorites-v1'
+const ITEM_HEIGHT = 52
+const RENDER_WINDOW = 50
+
+interface PlaylistSource {
+  id: string
+  group: string
+  label: string
   url: string
-  icon?: string
+}
+
+const SOURCES: PlaylistSource[] = [
+  { id: 'all', group: 'iptv-org', label: 'All Channels', url: 'https://iptv-org.github.io/iptv/index.m3u' },
+  { id: 'category', group: 'iptv-org', label: 'Grouped by Category', url: 'https://iptv-org.github.io/iptv/index.category.m3u' },
+  { id: 'country', group: 'iptv-org', label: 'Grouped by Country', url: 'https://iptv-org.github.io/iptv/index.country.m3u' },
+  { id: 'language', group: 'iptv-org', label: 'Grouped by Language', url: 'https://iptv-org.github.io/iptv/index.language.m3u' },
+  { id: 'movies', group: 'iptv-org', label: 'Movies', url: 'https://iptv-org.github.io/iptv/categories/movies.m3u' },
+  { id: 'dazui-china', group: 'Community lists', label: 'imDazui/Tvlist - China', url: 'https://raw.githubusercontent.com/imDazui/Tvlist-awesome-m3u-m3u8/master/m3u/china.m3u' },
+  { id: 'dazui-cctv', group: 'Community lists', label: 'imDazui/Tvlist - CCTV', url: 'https://raw.githubusercontent.com/imDazui/Tvlist-awesome-m3u-m3u8/master/m3u/CCTV.m3u' },
+  { id: 'dazui-mytv', group: 'Community lists', label: 'imDazui/Tvlist - MyTVlist', url: 'https://raw.githubusercontent.com/imDazui/Tvlist-awesome-m3u-m3u8/master/m3u/MyTVlist.m3u8' },
+  { id: 'dazui-3100', group: 'Community lists', label: 'imDazui/Tvlist - 3100 sources', url: 'https://raw.githubusercontent.com/imDazui/Tvlist-awesome-m3u-m3u8/master/m3u/' + encodeURIComponent('3100个全部有效.m3u8') },
+  { id: 'teleonline', group: 'Community lists', label: 'teleonline/listas - Spanish FTA (tv.m3u8)', url: 'https://raw.githubusercontent.com/teleonline/listas/main/tv.m3u8' },
+]
+
+const DEFAULT_SOURCE = SOURCES[0]
+const SOURCE_GROUPS = ['iptv-org', 'Community lists']
+const REPO_LINKS = [
+  { label: 'iptv-org/iptv', url: 'https://github.com/iptv-org/iptv' },
+  { label: 'imDazui/Tvlist', url: 'https://github.com/imDazui/Tvlist-awesome-m3u-m3u8' },
+  { label: 'dongyubin/IPTV', url: 'https://github.com/dongyubin/IPTV' },
+  { label: 'teleonline/listas', url: 'https://github.com/teleonline/listas' },
+]
+
+function loadFavorites(): Set<string> {
+  try {
+    const raw = localStorage.getItem(FAVORITES_KEY)
+    if (!raw) return new Set()
+    const list: unknown = JSON.parse(raw)
+    return new Set(Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [])
+  } catch {
+    return new Set()
+  }
+}
+
+function isMixedContent(url: string): boolean {
+  return typeof window !== 'undefined' && window.location.protocol === 'https:' && /^http:\/\//i.test(url)
 }
 
 function App() {
   const [channels, setChannels] = useState<Channel[]>([])
   const [currentChannel, setCurrentChannel] = useState<Channel | null>(null)
+  const [sourceId, setSourceId] = useState<string>(DEFAULT_SOURCE.id)
+  const [status, setStatus] = useState('')
+  const [search, setSearch] = useState('')
+  const [favorites, setFavorites] = useState<Set<string>>(() => loadFavorites())
+  const [favoritesOnly, setFavoritesOnly] = useState(false)
+  const [playError, setPlayError] = useState('')
+  const [scrollTop, setScrollTop] = useState(0)
+  const listRef = useRef<HTMLDivElement>(null)
 
-  const loadM3UFromURL = async (url: string) => {
+  const processM3UContent = useCallback((content: string, sourceLabel: string) => {
+    const newChannels = parseM3U(content)
+    setChannels(newChannels)
+    setCurrentChannel(newChannels[0] ?? null)
+    setPlayError('')
+    setScrollTop(0)
+    if (listRef.current) listRef.current.scrollTop = 0
+    setStatus(newChannels.length > 0 ? sourceLabel + ': ' + newChannels.length.toLocaleString() + ' channels' : sourceLabel + ': no channels found in this playlist')
+  }, [])
+
+  const loadSource = useCallback(async (source: PlaylistSource) => {
+    setStatus('Loading ' + source.label + '...')
     try {
-      const response = await fetch(url)
+      const response = await fetch(source.url)
+      if (!response.ok) throw new Error('HTTP ' + response.status)
       const content = await response.text()
-      processM3UContent(content)
+      processM3UContent(content, source.label)
     } catch (error) {
       console.error('Error loading M3U file:', error)
+      setStatus('Could not load ' + source.label + '. Check your connection and try again.')
     }
-  }
+  }, [processM3UContent])
 
-  const processM3UContent = (content: string) => {
-    // Playlists often use CRLF line endings; normalise them first. The old
-    // parser matched /,(.+)$/ on lines that still ended in \r, so every
-    // channel name failed to parse and the list stayed empty.
-    const lines = content.replace(/\r\n?/g, '\n').split('\n')
-    const newChannels: Channel[] = []
-    let currentChannel: Partial<Channel> = {}
+  // Preload the default iptv-org all-channels playlist when the viewer opens.
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void loadSource(DEFAULT_SOURCE) }, 0)
+    return () => window.clearTimeout(timer)
+  }, [loadSource])
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i].trim()
-      if (line.startsWith('#EXTINF:')) {
-        const nameMatch = line.match(/,(.+)$/)
-        if (nameMatch) {
-          currentChannel.name = nameMatch[1].trim()
-        }
-
-        const tvgLogoMatch = line.match(/tvg-logo="([^"]+)"/)
-        if (tvgLogoMatch) {
-          currentChannel.icon = tvgLogoMatch[1]
-        }
-      } else if (line !== '' && !line.startsWith('#')) {
-        currentChannel.url = line
-        if (currentChannel.name && currentChannel.url) {
-          newChannels.push(currentChannel as Channel)
-          currentChannel = {}
-        }
-      }
-    }
-
-    setChannels(newChannels)
-    if (newChannels.length > 0) {
-      setCurrentChannel(newChannels[0])
-    } else {
-      setCurrentChannel(null)
-    }
+  const onSourceChange = (id: string) => {
+    if (id === 'upload') return
+    const source = SOURCES.find((s) => s.id === id)
+    if (!source) return
+    setSourceId(source.id)
+    void loadSource(source)
   }
 
   const onDrop = useCallback((acceptedFiles: File[]) => {
     const file = acceptedFiles[0]
+    if (!file) return
     const reader = new FileReader()
-
     reader.onload = (e) => {
       const content = e.target?.result as string
-      processM3UContent(content)
+      processM3UContent(content, file.name)
     }
-
     reader.readAsText(file)
-  }, [])
+  }, [processM3UContent])
 
   const { getRootProps, getInputProps } = useDropzone({ onDrop, accept: { 'audio/x-mpegurl': ['.m3u', '.m3u8'], 'application/vnd.apple.mpegurl': ['.m3u8'], 'text/plain': ['.m3u', '.m3u8'] } })
 
+  const toggleFavorite = (url: string) => {
+    setFavorites((prev) => {
+      const next = new Set(prev)
+      if (next.has(url)) next.delete(url)
+      else next.add(url)
+      try {
+        localStorage.setItem(FAVORITES_KEY, JSON.stringify(Array.from(next)))
+      } catch {
+        // storage can be unavailable (private mode); favourites still work for this session
+      }
+      return next
+    })
+  }
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return channels.filter((c) => {
+      if (favoritesOnly && !favorites.has(c.url)) return false
+      if (q && !c.name.toLowerCase().includes(q)) return false
+      return true
+    })
+  }, [channels, favorites, favoritesOnly, search])
+
+  const total = filtered.length
+  const start = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - 5)
+  const visible = filtered.slice(start, start + RENDER_WINDOW)
+
+  const selectChannel = (channel: Channel) => {
+    setCurrentChannel(channel)
+    setPlayError('')
+  }
+
+  const resetScroll = () => setScrollTop(0)
+
   return (
     <div className="flex flex-col h-screen bg-gray-900 text-white">
-      <header className="bg-gray-800 p-4 flex items-center justify-between">
+      <header className="bg-gray-800 p-4 flex items-center justify-between flex-wrap gap-3">
         <h1 className="text-2xl font-bold flex items-center">
           <Tv className="mr-2" /> Full Screen TV Viewer
         </h1>
-        <div className="flex space-x-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <select
+            aria-label="Playlist source"
+            value={sourceId}
+            onChange={(e) => onSourceChange(e.target.value)}
+            className="bg-gray-700 border border-gray-600 rounded px-2 py-2 text-sm max-w-[300px] outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            {sourceId === 'upload' && <option value="upload" disabled>Uploaded file (local)</option>}
+            {SOURCE_GROUPS.map((group) => (
+              <optgroup key={group} label={group}>
+                {SOURCES.filter((s) => s.group === group).map((s) => (
+                  <option key={s.id} value={s.id}>{s.label}</option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
           <button
-            onClick={() => loadM3UFromURL('https://iptv-org.github.io/iptv/index.m3u')}
+            onClick={() => { setSourceId('all'); void loadSource(DEFAULT_SOURCE) }}
             className="bg-green-500 hover:bg-green-600 px-4 py-2 rounded flex items-center"
           >
             <Tv className="mr-2" /> TV
           </button>
           <button
-            onClick={() => loadM3UFromURL('https://iptv-org.github.io/iptv/categories/movies.m3u')}
+            onClick={() => { setSourceId('movies'); void loadSource(SOURCES.find((s) => s.id === 'movies') as PlaylistSource) }}
             className="bg-red-500 hover:bg-red-600 px-4 py-2 rounded flex items-center"
           >
             <Film className="mr-2" /> Movies
@@ -101,42 +190,134 @@ function App() {
           </div>
         </div>
       </header>
-      <main className="flex flex-grow overflow-hidden">
-        <div className="w-1/4 bg-gray-800 p-4 overflow-y-auto">
-          <h2 className="text-xl font-semibold mb-4">Channels</h2>
-          <ul>
-            {channels.map((channel, index) => (
-              <li
-                key={index}
-                className={`cursor-pointer p-2 hover:bg-gray-700 ${currentChannel?.name === channel.name ? 'bg-gray-700' : ''}`}
-                onClick={() => setCurrentChannel(channel)}
+      <main className="flex flex-grow overflow-hidden min-h-0">
+        <div className="w-1/4 min-w-[260px] max-w-[420px] flex flex-col bg-gray-800 border-r border-gray-700">
+          <div className="p-3 space-y-2 border-b border-gray-700">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-lg font-semibold">Channels</h2>
+              <span className="text-xs text-gray-400">{total.toLocaleString()} shown</span>
+            </div>
+            <div className="relative">
+              <Search className="absolute left-2 top-2.5 w-4 h-4 text-gray-400" />
+              <input
+                value={search}
+                onChange={(e) => { setSearch(e.target.value); resetScroll(); if (listRef.current) listRef.current.scrollTop = 0 }}
+                placeholder="Search channels"
+                aria-label="Search channels"
+                className="w-full pl-8 pr-2 py-1.5 rounded bg-gray-700 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+              />
+            </div>
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => { setFavoritesOnly((v) => !v); resetScroll(); if (listRef.current) listRef.current.scrollTop = 0 }}
+                aria-pressed={favoritesOnly}
+                className={'flex items-center text-xs px-2 py-1 rounded ' + (favoritesOnly ? 'bg-yellow-500 text-gray-900' : 'bg-gray-700 text-gray-200 hover:bg-gray-600')}
               >
-                <div className="flex items-center">
-                  {channel.icon && (
-                    <img src={channel.icon} alt={channel.name} className="w-6 h-6 mr-2 object-contain" />
-                  )}
-                  <span className="font-bold">{channel.name}</span>
-                </div>
-              </li>
+                <Star className="w-3 h-3 mr-1" /> Favourites only ({favorites.size})
+              </button>
+            </div>
+            {status && <p className="text-xs text-gray-400" role="status">{status}</p>}
+          </div>
+          <div
+            ref={listRef}
+            onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+            className="relative flex-1 overflow-y-auto"
+            data-testid="channel-list"
+          >
+            {total === 0 ? (
+              <p className="p-4 text-sm text-gray-400">
+                {channels.length === 0 ? 'No playlist loaded yet. Pick a source above or upload an M3U file.' : 'No channels match this filter.'}
+              </p>
+            ) : (
+              <ul style={{ height: total * ITEM_HEIGHT, position: 'relative' }}>
+                {visible.map((channel, i) => {
+                  const index = start + i
+                  const active = currentChannel?.url === channel.url
+                  const fav = favorites.has(channel.url)
+                  return (
+                    <li
+                      key={channel.url + ':' + index}
+                      style={{ position: 'absolute', top: index * ITEM_HEIGHT, left: 0, right: 0, height: ITEM_HEIGHT }}
+                      className={'flex items-center pr-1 ' + (active ? 'bg-gray-700' : 'hover:bg-gray-700')}
+                    >
+                      <button type="button" onClick={() => selectChannel(channel)} className="flex min-w-0 flex-1 items-center px-2 h-full text-left">
+                        {channel.icon ? (
+                          <img
+                            src={channel.icon}
+                            alt=""
+                            loading="lazy"
+                            className="w-6 h-6 mr-2 object-contain shrink-0"
+                            onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = 'hidden' }}
+                          />
+                        ) : (
+                          <span className="w-6 h-6 mr-2 shrink-0" />
+                        )}
+                        <span className="truncate font-medium">{channel.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={fav ? 'Remove ' + channel.name + ' from favourites' : 'Add ' + channel.name + ' to favourites'}
+                        aria-pressed={fav}
+                        onClick={() => toggleFavorite(channel.url)}
+                        className="p-2 text-gray-400 hover:text-yellow-400 shrink-0"
+                      >
+                        <Star className={'w-4 h-4' + (fav ? ' fill-yellow-400 text-yellow-400' : '')} />
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </div>
+          <div className="p-2 border-t border-gray-700 text-[11px] text-gray-400">
+            <span className="mr-1">Source repos:</span>
+            {REPO_LINKS.map((link, i) => (
+              <span key={link.url}>
+                {i > 0 && <span className="mx-1 text-gray-600">·</span>}
+                <a href={link.url} target="_blank" rel="noreferrer" className="inline-flex items-center hover:text-gray-200 underline decoration-dotted">
+                  {link.label}<ExternalLink className="ml-0.5 w-2.5 h-2.5" />
+                </a>
+              </span>
             ))}
-          </ul>
+          </div>
         </div>
         <div className="w-3/4 relative bg-black">
           {currentChannel ? (
-            <div className="absolute inset-0">
-              <ReactPlayer
-                url={currentChannel.url}
-                playing
-                controls
-                width="100%"
-                height="100%"
-              />
-            </div>
+            isMixedContent(currentChannel.url) ? (
+              <div className="flex h-full items-center justify-center p-8 text-center">
+                <div className="max-w-lg">
+                  <AlertTriangle className="mx-auto mb-3 w-10 h-10 text-yellow-400" />
+                  <p className="text-xl font-semibold mb-2">This stream cannot play on an https page</p>
+                  <p className="text-gray-400 text-sm">
+                    &quot;{currentChannel.name}&quot; uses an insecure http:// stream URL, and browsers block http streams on https pages (mixed content).
+                    Pick another channel, or run the viewer locally with <code>npm run dev</code> to watch it.
+                  </p>
+                  <p className="text-gray-500 text-xs mt-2 break-all">{currentChannel.url}</p>
+                </div>
+              </div>
+            ) : (
+              <div className="absolute inset-0">
+                {playError && (
+                  <div role="alert" className="absolute inset-x-0 top-0 z-10 bg-red-900/85 border-b border-red-700 p-3 text-sm text-red-100">
+                    {playError}
+                  </div>
+                )}
+                <ReactPlayer
+                  url={currentChannel.url}
+                  playing
+                  controls
+                  width="100%"
+                  height="100%"
+                  onError={() => setPlayError('This stream could not be loaded. It may be offline, geo-blocked, or use a codec or DRM the browser cannot play.')}
+                />
+              </div>
+            )
           ) : (
             <div className="flex items-center justify-center h-full">
               <div className="text-center">
                 <p className="text-xl">No channel selected</p>
-                <p className="text-gray-400">Click a predefined button or upload an M3U file to start watching</p>
+                <p className="text-gray-400">Pick a source above or upload an M3U file to start watching</p>
               </div>
             </div>
           )}

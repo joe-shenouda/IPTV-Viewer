@@ -8,12 +8,39 @@ A full-screen web TV viewer for M3U playlists. Open the page, pick one of the bu
 
 ## Features
 
-- **One-click playlists** - the **TV** button loads a public all-in-one M3U list; **Movies** loads the movie category from the `iptv-org` public playlist.
+- **Preloaded on open** - the viewer starts by loading the **iptv-org All Channels** playlist (about 11,500 channels), so the channel list is ready immediately without clicking anything.
+- **Playlist source picker** - a dropdown groups every supported playlist:
+  - **iptv-org** (the gold standard, legal public streams): All Channels (`index.m3u`), Grouped by Category (`index.category.m3u`), Grouped by Country (`index.country.m3u`), Grouped by Language (`index.language.m3u`) and Movies (`categories/movies.m3u`).
+  - **Community lists**: imDazui/Tvlist-awesome-m3u-m3u8 (China, CCTV, MyTVlist and the 3100-source list - raw files from `master/m3u/`) and teleonline/listas (`tv.m3u8`, Spanish free-to-air channels).
+  - Links to the repositories, including `dongyubin/IPTV` (IPv4/IPv6 source lists published in its README), sit at the bottom of the sidebar.
+- **Quick buttons** - **TV** loads iptv-org All Channels, **Movies** loads the movie category.
 - **Bring your own playlist** - drag and drop (or browse) any `.m3u` file. It is read locally in your browser with `FileReader`; the file is never uploaded.
 - **M3U parsing with channel metadata** - reads `#EXTINF` lines for the channel name and `tvg-logo` icon, plus the stream URL on the following line.
-- **Channel sidebar** - shows logos and names, highlights the active channel and lets you switch with one click.
+- **Channel sidebar** - shows logos and names, highlights the active channel and lets you switch with one click. The list is virtualised, so even the full iptv-org playlist (thousands of channels) only renders about 50 rows at a time.
+- **Search** - filter channels by name as you type.
+- **Favourites** - star any channel; favourites are stored in `localStorage` and the **Favourites only** button filters the list to them.
+- **Clear error states** - a stream with an `http://` URL selected on an `https` page shows a plain-language mixed-content explanation instead of a silent black screen, and streams that fail to load show an error banner with the likely reasons.
 - **Full-size player** - powered by `react-player` (HLS, DASH and regular HTML5 streams), autoplay with controls.
 - **Dark, full-screen interface** built with React 19 and Tailwind CSS 4.
+
+## Playlist sources
+
+| Source | What it loads |
+|---|---|
+| iptv-org - All Channels | `https://iptv-org.github.io/iptv/index.m3u` (default, preloaded) |
+| iptv-org - Grouped by Category | `https://iptv-org.github.io/iptv/index.category.m3u` |
+| iptv-org - Grouped by Country | `https://iptv-org.github.io/iptv/index.country.m3u` |
+| iptv-org - Grouped by Language | `https://iptv-org.github.io/iptv/index.language.m3u` |
+| iptv-org - Movies | `https://iptv-org.github.io/iptv/categories/movies.m3u` |
+| imDazui/Tvlist - China / CCTV / MyTVlist / 3100 sources | raw `.m3u`/`.m3u8` files from the `m3u/` folder on `master` |
+| teleonline/listas - Spanish FTA | `https://raw.githubusercontent.com/teleonline/listas/main/tv.m3u8` |
+| dongyubin/IPTV | repository link (it publishes IPv4/IPv6 lists in its README rather than a single raw playlist) |
+
+All of these are public URLs served with `Access-Control-Allow-Origin: *`, so the browser can fetch them directly. If one becomes unreachable the status line under the search box says so and you can pick another source.
+
+- The M3U parser lives in `src/lib/m3u.ts` as a pure function (`parseM3U(content)`) and is covered by unit tests (`npm test`, Node's built-in test runner).
+- If a playlist cannot be downloaded (offline, rate-limited) the status line under the search box says so instead of clearing the list silently.
+- Browsers block `http://` media on an `https` page. The live GitHub Pages site is https, so channels whose stream URL is `http://` show the mixed-content notice; run `npm run dev` locally over http if you need to test those streams.
 
 ## Tech stack
 
@@ -38,6 +65,7 @@ npm run dev        # http://localhost:5173
 npm run build      # production bundle in dist/
 npm run preview    # preview the production build
 npm run lint       # ESLint
+npm test           # unit tests for the M3U parser
 ```
 
 ## Deployment
@@ -63,14 +91,15 @@ https://example.com/live/stream.m3u8
 - Streams come from third-party public playlists; availability, quality and legality differ per channel and change without notice. This project does not host, record or proxy any stream.
 - Playback depends on the browser and stream codec; DRM-protected streams will not play.
 - The parser is line-based and expects the usual `#EXTINF` + URL pair; playlists in other formats may not import cleanly.
-- `viewer.html` is an early standalone prototype (Babel in the browser) that the React app no longer uses.
 
 ## Project structure
 
 ```text
 index.html            Vite entry page
 src/main.tsx          React bootstrap
-src/App.tsx           Playlist loading, M3U parser, channel list, player
+src/App.tsx           Playlist loading, virtualised channel list, search, favourites, player
+src/lib/m3u.ts        Pure M3U parser + Channel type (unit tested)
+tests/m3u.test.ts     Parser unit tests (node --test)
 src/index.css         Tailwind import + base styles
 vite.config.ts        Vite + React plugin config
 README.md
