@@ -48,8 +48,16 @@ function loadFavorites(): Set<string> {
   }
 }
 
+function isInsecureUrl(url: string): boolean {
+  return /^http:\/\//i.test(url)
+}
+
 function isMixedContent(url: string): boolean {
-  return typeof window !== 'undefined' && window.location.protocol === 'https:' && /^http:\/\//i.test(url)
+  return typeof window !== 'undefined' && window.location.protocol === 'https:' && isInsecureUrl(url)
+}
+
+function toHttps(url: string): string {
+  return url.replace(/^http:\/\//i, 'https://')
 }
 
 function App() {
@@ -62,17 +70,46 @@ function App() {
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const [playError, setPlayError] = useState('')
   const [scrollTop, setScrollTop] = useState(0)
+  const [httpsOnly, setHttpsOnly] = useState<boolean>(() => typeof window !== 'undefined' && window.location.protocol === 'https:')
+  const [copiedUrl, setCopiedUrl] = useState('')
+  const [blockedMixed, setBlockedMixed] = useState(false)
+  const [probedOk, setProbedOk] = useState('')
+  const probeSeq = useRef(0)
   const listRef = useRef<HTMLDivElement>(null)
+
+  // Selecting a channel: for http:// streams on an https page, first probe whether the same stream answers on https://.
+  const activateChannel = useCallback((channel: Channel | null) => {
+    setCurrentChannel(channel)
+    setPlayError('')
+    setCopiedUrl('')
+    setBlockedMixed(false)
+    setProbedOk('')
+    probeSeq.current += 1
+    if (!channel || !isMixedContent(channel.url)) return
+    const seq = probeSeq.current
+    const httpsUrl = toHttps(channel.url)
+    void (async () => {
+      let ok: boolean
+      try {
+        await fetch(httpsUrl, { mode: 'no-cors', signal: AbortSignal.timeout(4000) })
+        ok = true
+      } catch {
+        ok = false
+      }
+      if (probeSeq.current !== seq) return
+      if (ok) setProbedOk(channel.url)
+      else setBlockedMixed(true)
+    })()
+  }, [])
 
   const processM3UContent = useCallback((content: string, sourceLabel: string) => {
     const newChannels = parseM3U(content)
     setChannels(newChannels)
-    setCurrentChannel(newChannels[0] ?? null)
-    setPlayError('')
+    activateChannel(newChannels[0] ?? null)
     setScrollTop(0)
     if (listRef.current) listRef.current.scrollTop = 0
     setStatus(newChannels.length > 0 ? sourceLabel + ': ' + newChannels.length.toLocaleString() + ' channels' : sourceLabel + ': no channels found in this playlist')
-  }, [])
+  }, [activateChannel])
 
   const loadSource = useCallback(async (source: PlaylistSource) => {
     setStatus('Loading ' + source.label + '...')
@@ -131,19 +168,30 @@ function App() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return channels.filter((c) => {
+      if (httpsOnly && isInsecureUrl(c.url)) return false
       if (favoritesOnly && !favorites.has(c.url)) return false
       if (q && !c.name.toLowerCase().includes(q)) return false
       return true
     })
-  }, [channels, favorites, favoritesOnly, search])
+  }, [channels, favorites, favoritesOnly, httpsOnly, search])
+
+  const insecureCount = useMemo(() => channels.filter((c) => isInsecureUrl(c.url)).length, [channels])
 
   const total = filtered.length
   const start = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - 5)
   const visible = filtered.slice(start, start + RENDER_WINDOW)
 
   const selectChannel = (channel: Channel) => {
-    setCurrentChannel(channel)
-    setPlayError('')
+    activateChannel(channel)
+  }
+
+  const copyStreamUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url)
+      setCopiedUrl(url)
+    } catch {
+      setCopiedUrl('')
+    }
   }
 
   const resetScroll = () => setScrollTop(0)
@@ -207,7 +255,7 @@ function App() {
                 className="w-full pl-8 pr-2 py-1.5 rounded bg-gray-700 text-sm outline-none focus:ring-2 focus:ring-blue-500"
               />
             </div>
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => { setFavoritesOnly((v) => !v); resetScroll(); if (listRef.current) listRef.current.scrollTop = 0 }}
@@ -216,7 +264,19 @@ function App() {
               >
                 <Star className="w-3 h-3 mr-1" /> Favourites only ({favorites.size})
               </button>
+              <button
+                type="button"
+                onClick={() => { setHttpsOnly((v) => !v); resetScroll(); if (listRef.current) listRef.current.scrollTop = 0 }}
+                aria-pressed={httpsOnly}
+                title="Hide channels that use plain http:// because browsers block them on an https page"
+                className={'text-xs px-2 py-1 rounded ' + (httpsOnly ? 'bg-emerald-500 text-gray-900' : 'bg-gray-700 text-gray-200 hover:bg-gray-600')}
+              >
+                HTTPS only
+              </button>
             </div>
+            {httpsOnly && insecureCount > 0 && (
+              <p className="text-[11px] text-amber-300/90">Hiding {insecureCount.toLocaleString()} http:// channel(s) that browsers block on an https page.</p>
+            )}
             {status && <p className="text-xs text-gray-400" role="status">{status}</p>}
           </div>
           <div
@@ -254,6 +314,9 @@ function App() {
                           <span className="w-6 h-6 mr-2 shrink-0" />
                         )}
                         <span className="truncate font-medium">{channel.name}</span>
+                        {!httpsOnly && isInsecureUrl(channel.url) && (
+                          <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] uppercase text-amber-300">http</span>
+                        )}
                       </button>
                       <button
                         type="button"
@@ -284,16 +347,40 @@ function App() {
         </div>
         <div className="w-3/4 relative bg-black">
           {currentChannel ? (
-            isMixedContent(currentChannel.url) ? (
+            isMixedContent(currentChannel.url) && blockedMixed ? (
               <div className="flex h-full items-center justify-center p-8 text-center">
                 <div className="max-w-lg">
                   <AlertTriangle className="mx-auto mb-3 w-10 h-10 text-yellow-400" />
-                  <p className="text-xl font-semibold mb-2">This stream cannot play on an https page</p>
+                  <p className="text-xl font-semibold mb-2">This stream is only available over http://</p>
                   <p className="text-gray-400 text-sm">
-                    &quot;{currentChannel.name}&quot; uses an insecure http:// stream URL, and browsers block http streams on https pages (mixed content).
-                    Pick another channel, or run the viewer locally with <code>npm run dev</code> to watch it.
+                    &quot;{currentChannel.name}&quot; points to a plain http:// URL. Browsers block http streams on an https page (mixed content), and the stream did not answer on https either.
+                    Pick another channel (turn on <strong>HTTPS only</strong> to hide these), or copy the URL into VLC, which is not limited by the browser.
                   </p>
                   <p className="text-gray-500 text-xs mt-2 break-all">{currentChannel.url}</p>
+                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => { void copyStreamUrl(currentChannel.url) }}
+                      className="rounded-lg bg-blue-500 hover:bg-blue-600 px-3 py-1.5 text-sm"
+                    >
+                      {copiedUrl === currentChannel.url ? 'Copied!' : 'Copy stream URL'}
+                    </button>
+                    <a
+                      href={currentChannel.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="rounded-lg bg-white/10 hover:bg-white/20 px-3 py-1.5 text-sm ring-1 ring-white/15"
+                    >
+                      Open http URL in new tab
+                    </a>
+                  </div>
+                </div>
+              </div>
+            ) : isMixedContent(currentChannel.url) && probedOk !== currentChannel.url ? (
+              <div className="flex h-full items-center justify-center p-8 text-center">
+                <div className="max-w-md">
+                  <p className="text-lg font-semibold mb-1">Checking https availability…</p>
+                  <p className="text-sm text-gray-400">&quot;{currentChannel.name}&quot; is listed with an http:// URL. Testing whether the same stream also answers on https before giving up.</p>
                 </div>
               </div>
             ) : (
@@ -304,12 +391,15 @@ function App() {
                   </div>
                 )}
                 <ReactPlayer
-                  url={currentChannel.url}
+                  url={isMixedContent(currentChannel.url) ? toHttps(currentChannel.url) : currentChannel.url}
                   playing
                   controls
                   width="100%"
                   height="100%"
-                  onError={() => setPlayError('This stream could not be loaded. It may be offline, geo-blocked, or use a codec or DRM the browser cannot play.')}
+                  onError={() => {
+                    if (isMixedContent(currentChannel.url)) setBlockedMixed(true)
+                    else setPlayError('This stream could not be loaded. It may be offline, geo-blocked, or use a codec or DRM the browser cannot play.')
+                  }}
                 />
               </div>
             )

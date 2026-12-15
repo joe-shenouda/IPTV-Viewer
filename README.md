@@ -19,7 +19,8 @@ A full-screen web TV viewer for M3U playlists. Open the page, pick one of the bu
 - **Channel sidebar** - shows logos and names, highlights the active channel and lets you switch with one click. The list is virtualised, so even the full iptv-org playlist (thousands of channels) only renders about 50 rows at a time.
 - **Search** - filter channels by name as you type.
 - **Favourites** - star any channel; favourites are stored in `localStorage` and the **Favourites only** button filters the list to them.
-- **Clear error states** - a stream with an `http://` URL selected on an `https` page shows a plain-language mixed-content explanation instead of a silent black screen, and streams that fail to load show an error banner with the likely reasons.
+- **HTTPS-only filter (on by default on the https site)** - browsers block `http://` media on an `https` page (mixed content), so on GitHub Pages the list hides those channels and tells you how many were hidden. The filter is a toggle: switch it off to see the full list (each `http://` channel gets an `http` badge).
+- **Smart handling of `http://` streams on https** - when an `http://` channel is selected (filter off), the viewer first probes the `https://` version of the same URL for up to 4 seconds; if it answers, that plays. If it does not, you get a plain-language explanation with **Copy stream URL** (for VLC) and **Open http URL in new tab** instead of a silent black screen. Streams that fail to load show an error banner with the likely reasons.
 - **Full-size player** - powered by `react-player` (HLS, DASH and regular HTML5 streams), autoplay with controls.
 - **Dark, full-screen interface** built with React 19 and Tailwind CSS 4.
 
@@ -40,7 +41,11 @@ All of these are public URLs served with `Access-Control-Allow-Origin: *`, so th
 
 - The M3U parser lives in `src/lib/m3u.ts` as a pure function (`parseM3U(content)`) and is covered by unit tests (`npm test`, Node's built-in test runner).
 - If a playlist cannot be downloaded (offline, rate-limited) the status line under the search box says so instead of clearing the list silently.
-- Browsers block `http://` media on an `https` page. The live GitHub Pages site is https, so channels whose stream URL is `http://` show the mixed-content notice; run `npm run dev` locally over http if you need to test those streams.
+- Browsers block `http://` media on an `https` page. The live GitHub Pages site is https, so `http://` streams cannot play there directly. How the app copes:
+  - **HTTPS only** is enabled by default when the page is served over https and hides `http://` channels (with a note showing how many are hidden).
+  - With the filter off, selecting an `http://` channel probes the `https://` version for up to 4 s and plays it if it answers; otherwise it shows the copy/open fallback.
+  - Run `npm run dev` (http://localhost:5173) to play `http://` streams locally without mixed-content blocking.
+  - Roughly: iptv-org All Channels is ~81% https (9,339 of 11,525), teleonline/listas ~98% https, while imDazui/Tvlist lists are mostly `http://` (china: 5 of 1,004 https; 3100-source list: 1,277 of 3,171 https).
 
 ## Tech stack
 
