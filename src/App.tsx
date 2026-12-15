@@ -74,6 +74,8 @@ function App() {
   const [copiedUrl, setCopiedUrl] = useState('')
   const [blockedMixed, setBlockedMixed] = useState(false)
   const [probedOk, setProbedOk] = useState('')
+  const [streamPhase, setStreamPhase] = useState<'idle' | 'connecting' | 'playing'>('idle')
+  const [slowStream, setSlowStream] = useState(false)
   const probeSeq = useRef(0)
   const listRef = useRef<HTMLDivElement>(null)
 
@@ -84,6 +86,8 @@ function App() {
     setCopiedUrl('')
     setBlockedMixed(false)
     setProbedOk('')
+    setSlowStream(false)
+    setStreamPhase(channel ? 'connecting' : 'idle')
     probeSeq.current += 1
     if (!channel || !isMixedContent(channel.url)) return
     const seq = probeSeq.current
@@ -117,6 +121,15 @@ function App() {
     if (listRef.current) listRef.current.scrollTop = 0
     setStatus(newChannels.length > 0 ? sourceLabel + ': ' + newChannels.length.toLocaleString() + ' channels - pick a channel to start' : sourceLabel + ': no channels found in this playlist')
   }, [])
+
+  // After 9 seconds without playback, tell the user the stream is probably offline.
+  useEffect(() => {
+    if (!currentChannel || streamPhase === 'playing') return
+    if (blockedMixed) return
+    if (isMixedContent(currentChannel.url) && probedOk !== currentChannel.url) return
+    const timer = window.setTimeout(() => setSlowStream(true), 9000)
+    return () => window.clearTimeout(timer)
+  }, [currentChannel, streamPhase, blockedMixed, probedOk])
 
   const loadSource = useCallback(async (source: PlaylistSource) => {
     setStatus('Loading ' + source.label + '...')
@@ -397,13 +410,22 @@ function App() {
                     {playError}
                   </div>
                 )}
+                {streamPhase === 'connecting' && (
+                  <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex justify-center p-2">
+                    <span className="rounded-full bg-gray-900/85 px-3 py-1 text-xs text-gray-200 ring-1 ring-white/10">
+                      {slowStream ? 'Still waiting for this stream - it may be offline or geo-blocked. Try another channel.' : 'Connecting to stream…'}
+                    </span>
+                  </div>
+                )}
                 <ReactPlayer
                   url={isMixedContent(currentChannel.url) ? toHttps(currentChannel.url) : currentChannel.url}
                   playing
                   controls
                   width="100%"
                   height="100%"
+                  onPlaying={() => setStreamPhase('playing')}
                   onError={() => {
+                    setStreamPhase('idle')
                     if (isMixedContent(currentChannel.url)) setBlockedMixed(true)
                     else setPlayError('This stream could not be loaded. It may be offline, geo-blocked, or use a codec or DRM the browser cannot play.')
                   }}
