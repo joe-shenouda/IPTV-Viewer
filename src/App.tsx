@@ -105,11 +105,18 @@ function App() {
   const processM3UContent = useCallback((content: string, sourceLabel: string) => {
     const newChannels = parseM3U(content)
     setChannels(newChannels)
-    activateChannel(newChannels[0] ?? null)
+    // Do not auto-select or auto-play a channel: browsers block play() without a user gesture
+    // (NotAllowedError). Playback starts when the user clicks a channel or presses play.
+    setCurrentChannel(null)
+    setPlayError('')
+    setCopiedUrl('')
+    setBlockedMixed(false)
+    setProbedOk('')
+    probeSeq.current += 1
     setScrollTop(0)
     if (listRef.current) listRef.current.scrollTop = 0
-    setStatus(newChannels.length > 0 ? sourceLabel + ': ' + newChannels.length.toLocaleString() + ' channels' : sourceLabel + ': no channels found in this playlist')
-  }, [activateChannel])
+    setStatus(newChannels.length > 0 ? sourceLabel + ': ' + newChannels.length.toLocaleString() + ' channels - pick a channel to start' : sourceLabel + ': no channels found in this playlist')
+  }, [])
 
   const loadSource = useCallback(async (source: PlaylistSource) => {
     setStatus('Loading ' + source.label + '...')
@@ -406,8 +413,8 @@ function App() {
           ) : (
             <div className="flex items-center justify-center h-full">
               <div className="text-center">
-                <p className="text-xl">No channel selected</p>
-                <p className="text-gray-400">Pick a source above or upload an M3U file to start watching</p>
+                <p className="text-xl">Select a channel to start watching</p>
+                <p className="text-gray-400">{channels.length > 0 ? 'Pick a channel in the list on the left - playback starts when you click it.' : 'Pick a source above or upload an M3U file.'}</p>
               </div>
             </div>
           )}

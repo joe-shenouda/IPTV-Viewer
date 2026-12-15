@@ -16,6 +16,7 @@ A full-screen web TV viewer for M3U playlists. Open the page, pick one of the bu
 - **Quick buttons** - **TV** loads iptv-org All Channels, **Movies** loads the movie category.
 - **Bring your own playlist** - drag and drop (or browse) any `.m3u` file. It is read locally in your browser with `FileReader`; the file is never uploaded.
 - **M3U parsing with channel metadata** - reads `#EXTINF` lines for the channel name and `tvg-logo` icon, plus the stream URL on the following line.
+- **Click to play** - loading a playlist does not auto-select or auto-play a channel (that triggered the browser's `NotAllowedError: play() failed because the user didn't interact with the document first`). Clicking a channel supplies the user gesture, so `play()` is accepted; stray autoplay/abort promise rejections from the player are also caught globally.
 - **Channel sidebar** - shows logos and names, highlights the active channel and lets you switch with one click. The list is virtualised, so even the full iptv-org playlist (thousands of channels) only renders about 50 rows at a time.
 - **Search** - filter channels by name as you type.
 - **Favourites** - star any channel; favourites are stored in `localStorage` and the **Favourites only** button filters the list to them.
@@ -81,7 +82,7 @@ Pushes to main build the app with npm run build and publish dist/ to GitHub Page
 
 1. Open the app (live demo above, or `npm run dev`).
 2. Click **TV** or **Movies** to load a public playlist, or click **Upload M3U** / drop a file.
-3. Pick a channel in the left-hand list. The stream starts playing on the right.
+3. Pick a channel in the left-hand list. Playback starts when you click it - the viewer never auto-plays on load, because browsers reject `play()` without a user gesture (`NotAllowedError`).
 
 A playlist entry looks like this:
 
@@ -93,6 +94,7 @@ https://example.com/live/stream.m3u8
 
 ## Notes and limitations
 
+- **No autoplay on load:** browsers block a video `play()` call that is not triggered by a user interaction (`NotAllowedError: play() failed because the user didn't interact with the document first`). After a playlist loads the player area asks you to select a channel; clicking a channel (or pressing play in the player controls) is the gesture that starts playback. `src/main.tsx` also suppresses benign `NotAllowedError` / `AbortError` rejections when sources are swapped.
 - Streams come from third-party public playlists; availability, quality and legality differ per channel and change without notice. This project does not host, record or proxy any stream.
 - Playback depends on the browser and stream codec; DRM-protected streams will not play.
 - The parser is line-based and expects the usual `#EXTINF` + URL pair; playlists in other formats may not import cleanly.
