@@ -24,24 +24,27 @@ function App() {
   }
 
   const processM3UContent = (content: string) => {
-    const lines = content.split('\n')
+    // Playlists often use CRLF line endings; normalise them first. The old
+    // parser matched /,(.+)$/ on lines that still ended in \r, so every
+    // channel name failed to parse and the list stayed empty.
+    const lines = content.replace(/\r\n?/g, '\n').split('\n')
     const newChannels: Channel[] = []
     let currentChannel: Partial<Channel> = {}
 
     for (let i = 0; i < lines.length; i++) {
-      if (lines[i].startsWith('#EXTINF:')) {
-        const infoLine = lines[i]
-        const nameMatch = infoLine.match(/,(.+)$/)
+      const line = lines[i].trim()
+      if (line.startsWith('#EXTINF:')) {
+        const nameMatch = line.match(/,(.+)$/)
         if (nameMatch) {
           currentChannel.name = nameMatch[1].trim()
         }
-        
-        const tvgLogoMatch = infoLine.match(/tvg-logo="([^"]+)"/)
+
+        const tvgLogoMatch = line.match(/tvg-logo="([^"]+)"/)
         if (tvgLogoMatch) {
           currentChannel.icon = tvgLogoMatch[1]
         }
-      } else if (lines[i].trim() !== '' && !lines[i].startsWith('#')) {
-        currentChannel.url = lines[i].trim()
+      } else if (line !== '' && !line.startsWith('#')) {
+        currentChannel.url = line
         if (currentChannel.name && currentChannel.url) {
           newChannels.push(currentChannel as Channel)
           currentChannel = {}
@@ -52,6 +55,8 @@ function App() {
     setChannels(newChannels)
     if (newChannels.length > 0) {
       setCurrentChannel(newChannels[0])
+    } else {
+      setCurrentChannel(null)
     }
   }
 
@@ -67,7 +72,7 @@ function App() {
     reader.readAsText(file)
   }, [])
 
-  const { getRootProps, getInputProps } = useDropzone({ onDrop, accept: { 'm3u': ['.m3u'] } })
+  const { getRootProps, getInputProps } = useDropzone({ onDrop, accept: { 'audio/x-mpegurl': ['.m3u', '.m3u8'], 'application/vnd.apple.mpegurl': ['.m3u8'], 'text/plain': ['.m3u', '.m3u8'] } })
 
   return (
     <div className="flex flex-col h-screen bg-gray-900 text-white">
@@ -77,7 +82,7 @@ function App() {
         </h1>
         <div className="flex space-x-4">
           <button
-            onClick={() => loadM3UFromURL('https://raw.githubusercontent.com/ipstreet312/freeiptv/master/all.m3u')}
+            onClick={() => loadM3UFromURL('https://iptv-org.github.io/iptv/index.m3u')}
             className="bg-green-500 hover:bg-green-600 px-4 py-2 rounded flex items-center"
           >
             <Tv className="mr-2" /> TV
