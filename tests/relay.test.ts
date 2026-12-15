@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildRelayUrl, isValidRelayTemplate } from '../src/lib/relay.ts'
+import { buildRelayUrl, DEFAULT_RELAY_TEMPLATE, isValidRelayTemplate } from '../src/lib/relay.ts'
 import { rewritePlaylist, proxied } from '../worker/relay.js'
 
 test('buildRelayUrl replaces the {url} placeholder with the encoded stream URL', () => {
@@ -46,4 +46,9 @@ test('rewritePlaylist rewrites relative variant and segment URIs through the rel
   assert.equal(m[2], '#EXT-X-MAP:URI="https://relay.test/?url=' + encodeURIComponent('http://edge01.cdn.omxx.net/init.mp4') + '"')
   assert.equal(m[4], 'https://relay.test/?url=' + encodeURIComponent('http://edge01.cdn.omxx.net/live/ar/dz/xx/algerian_4kids/tracks-v1a1/seg-001.ts'))
   assert.equal(m[6], 'https://relay.test/?url=' + encodeURIComponent('http://cdn2.test/abs/seg-002.ts?token=1'))
+})
+
+test('the default relay template is a valid https relay URL', () => {
+  assert.equal(isValidRelayTemplate(DEFAULT_RELAY_TEMPLATE, 'https:'), true)
+  assert.equal(buildRelayUrl(DEFAULT_RELAY_TEMPLATE, 'http://a.test/live.m3u8'), 'https://www.shenouda.nl/iptv-relay/?url=http%3A%2F%2Fa.test%2Flive.m3u8')
 })

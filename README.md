@@ -20,7 +20,7 @@ A full-screen web TV viewer for M3U playlists. Open the page, pick one of the bu
 - **Favourites** - star any channel; favourites are stored in `localStorage` and the **Favourites only** button filters the list to them.
 - **`http://` channels on the https site** - every playlist entry is listed (an `http` badge marks `http://` ones). Browsers block `http://` media on an `https` page (mixed content), so when such a channel is selected the viewer first probes the `https://` version of the same URL for up to 4 seconds; if it answers, that plays. If it does not, you get a plain-language explanation with **Copy stream URL** (for VLC) and **Open http URL in new tab**. Streams that fail to load show an error banner with the likely reasons.
 - **Working player with clear errors** - `src/components/VideoPlayer.tsx` plays `.m3u8` (HLS) streams with **hls.js** and falls back to the browser's built-in HLS when hls.js cannot load a stream (for example a server without CORS headers - media element loads are not subject to CORS); other files play natively. A stream that cannot be loaded stops the spinner and shows the reason (offline, CORS-restricted server, timeout, or a codec browsers cannot decode such as MPEG-2 audio or HEVC) instead of sitting at "Connecting..." forever.
-- **HTTPS relay for http:// channels** - browsers block `http://` streams on an https page. Deploy the tiny Cloudflare Worker in `worker/` (free) and paste its URL once under **HTTPS relay for http:// channels** in the sidebar (saved in `localStorage`). http:// channels are then loaded through your relay over https, and any channel whose direct playback fails (CORS, timeout, segments) is automatically retried once through the relay.
+- **HTTPS relay for http:// channels (works out of the box)** - browsers block `http://` streams on an https page, so the viewer loads `http://` channels (and any channel whose direct playback fails because of CORS, a timeout or segment errors) through a small HTTPS relay. The default relay is hosted at `https://www.shenouda.nl/iptv-relay/` (source: `relay/php/index.php`); you can switch to your own relay in the sidebar under **HTTPS relay for http:// channels** (the Cloudflare Worker in `worker/`, the PHP relay, or the local Python helper in `tools/`). The setting is stored in `localStorage`.
 - **Dark, full-screen interface** built with React 19 and Tailwind CSS 4.
 
 ## Playlist sources
@@ -44,27 +44,23 @@ All of these are public URLs served with `Access-Control-Allow-Origin: *`, so th
 
 ## HTTPS relay (so http:// channels also play on the live https site)
 
-Browsers refuse to load `http://` media on an `https` page (mixed content), and a stream server that sends no `Access-Control-Allow-Origin` header cannot be read by hls.js. Both are solved by a small HTTPS relay that fetches the stream, adds CORS headers and rewrites HLS playlists so variants, keys and segments also go through the relay.
+Browsers refuse to load `http://` media on an `https` page (mixed content), and a stream server that sends no `Access-Control-Allow-Origin` header cannot be read by hls.js. Both are solved by a small HTTPS relay that fetches the stream, adds CORS headers and rewrites HLS playlists so variants, keys, init segments and media segments also go through the relay.
 
-The worker code is in `worker/relay.js` (`worker/wrangler.toml` is the deployment config). It has no dependencies and runs on Cloudflare Workers' free plan.
+**Default relay (no setup):** `https://www.shenouda.nl/iptv-relay/?url={url}` - a small PHP 8 script (`relay/php/index.php`) hosted on the author's DreamHost account. It allows only `http://`/`https://` GET/HEAD requests, blocks private and loopback addresses, writes no files and keeps no logs.
 
-```bash
-# Option A - Cloudflare dashboard (no tools needed)
-#   Workers & Pages -> Create -> Create Worker -> name it e.g. iptv-relay -> Edit code ->
-#   paste worker/relay.js -> Deploy. Copy the https://iptv-relay.<your-subdomain>.workers.dev URL.
+**What the viewer does automatically:**
 
-# Option B - Wrangler CLI
-npx wrangler@latest login
-npx wrangler@latest deploy worker/relay.js --name iptv-relay --compatibility-date 2026-01-01
-```
-
-Then open the viewer, expand **HTTPS relay for http:// channels** in the sidebar, paste `https://iptv-relay.<your-subdomain>.workers.dev/?url={url}` and press **Save relay**. The setting is stored in the browser. What happens after that:
-
-- An `http://` channel is first probed on `https://`; if that fails and a relay is configured, it is played through the relay.
-- Any other channel whose direct playback fails (CORS, timeout, segment errors) is retried once through the relay automatically.
+- An `http://` channel is first probed on `https://`; if that fails, it is played through the relay.
+- Any channel whose direct playback fails (CORS, timeout, segment errors) is retried once through the relay.
 - If the relay also fails, the error banner explains why (offline, CORS, timeout, or unsupported codec).
 
-**What a relay cannot fix:** a channel whose audio or video codec the browser cannot decode. Example: 4Kids TV (`edge01.cdn.omxx.net`) uses H.264 video with **MPEG-2 audio** (MPEG-TS stream type 0x04), which Chromium-based browsers do not support - the player now reports this instead of spinning, and VLC plays it. Streams that are offline or geo-blocked stay unavailable in any web player.
+**Use your own relay instead (optional):** expand **HTTPS relay for http:// channels** in the sidebar, paste a relay URL (`https://.../?url={url}`) and press **Save relay**; **Clear** returns to the default.
+
+- `worker/relay.js` + `worker/wrangler.toml` - Cloudflare Worker (free plan): dashboard → Workers & Pages → Create Worker → paste `worker/relay.js` → Deploy; or `npx wrangler@latest deploy worker/relay.js --name iptv-relay --compatibility-date 2026-01-01`.
+- `relay/php/index.php` - plain PHP 8 + curl for any shared host (`php -l` clean); put it in a web folder and use `https://your-host/that-folder/?url={url}`.
+- `tools/local-relay.py` - runs on your own PC (`python tools/local-relay.py`): `http://127.0.0.1:8787/?url={url}`. Browsers treat loopback as trustworthy, and Chrome/Brave will ask once for permission to access your local network.
+
+**What a relay cannot fix:** a channel whose audio or video codec the browser cannot decode. Example: 4Kids TV (`edge01.cdn.omxx.net`) uses H.264 video with **MPEG-2 audio** (MPEG-TS stream type 0x04), which Chromium-based browsers do not support - the player reports this clearly and VLC plays it. Streams that are offline or geo-blocked stay unavailable in any web player.
 
 ## Tech stack
 
@@ -127,6 +123,8 @@ src/components/VideoPlayer.tsx  hls.js first, native HLS fallback, native files,
 src/lib/relay.ts      HTTPS relay URL builder + validation
 worker/relay.js       Cloudflare Worker HTTPS relay (CORS + HLS playlist rewriting)
 worker/wrangler.toml  Worker deployment config
+relay/php/index.php   Default PHP 8 relay deployed at www.shenouda.nl/iptv-relay/
+tools/local-relay.py  Local Python relay helper for http://127.0.0.1:8787
 src/lib/m3u.ts        Pure M3U parser (name, logo, group-title, tvg-id) + grouping helpers (unit tested)
 tests/m3u.test.ts     Parser + grouping unit tests (node --test)
 tests/relay.test.ts   Relay URL builder + playlist rewrite tests

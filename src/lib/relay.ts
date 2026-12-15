@@ -1,8 +1,11 @@
 export const RELAY_STORAGE_KEY = 'iptv-relay-template-v1'
 
+/** Relay used when the user has not configured their own: a small PHP relay hosted on shenouda.nl. */
+export const DEFAULT_RELAY_TEMPLATE = 'https://www.shenouda.nl/iptv-relay/?url={url}'
+
 /**
  * Build the relay URL for a stream URL.
- * Templates may contain {url} (recommended): https://your-worker.workers.dev/?url={url}
+ * Templates may contain {url} (recommended): https://your-relay.example/?url={url}
  * Without the placeholder the encoded URL is appended: base + "?url=" + encoded.
  */
 export function buildRelayUrl(template: string, streamUrl: string): string {

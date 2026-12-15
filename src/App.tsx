@@ -3,7 +3,7 @@ import { useDropzone } from 'react-dropzone'
 import { VideoPlayer } from './components/VideoPlayer'
 import { Tv, Upload, Film, Star, Search, AlertTriangle, ExternalLink } from 'lucide-react'
 import { parseM3U, channelGroupKey, groupChannels, type Channel, type GroupMode } from './lib/m3u'
-import { buildRelayUrl, isValidRelayTemplate, RELAY_STORAGE_KEY } from './lib/relay'
+import { buildRelayUrl, DEFAULT_RELAY_TEMPLATE, isValidRelayTemplate, RELAY_STORAGE_KEY } from './lib/relay'
 
 const FAVORITES_KEY = 'iptv-favorites-v1'
 const ITEM_HEIGHT = 52
@@ -74,12 +74,19 @@ function App() {
   const [slowStream, setSlowStream] = useState(false)
   const [relayTemplate, setRelayTemplate] = useState<string>(() => {
     try {
-      return localStorage.getItem(RELAY_STORAGE_KEY) ?? ''
+      return localStorage.getItem(RELAY_STORAGE_KEY) || DEFAULT_RELAY_TEMPLATE
+    } catch {
+      return DEFAULT_RELAY_TEMPLATE
+    }
+  })
+  const [relayInput, setRelayInput] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(RELAY_STORAGE_KEY)
+      return saved && saved !== DEFAULT_RELAY_TEMPLATE ? saved : ''
     } catch {
       return ''
     }
   })
-  const [relayInput, setRelayInput] = useState<string>(relayTemplate)
   const [relayActive, setRelayActive] = useState(false)
   const [relayTried, setRelayTried] = useState(false)
   const [relayFailed, setRelayFailed] = useState(false)
@@ -287,7 +294,7 @@ function App() {
 
   const clearRelay = () => {
     setRelayInput('')
-    setRelayTemplate('')
+    setRelayTemplate(DEFAULT_RELAY_TEMPLATE)
     setRelayError('')
     try {
       localStorage.removeItem(RELAY_STORAGE_KEY)
@@ -449,12 +456,12 @@ function App() {
             )}
           </div>
           <details className="border-t border-gray-700 px-3 py-2 text-[11px] text-gray-400">
-            <summary className="cursor-pointer select-none hover:text-gray-200">HTTPS relay for http:// channels{relayTemplate ? ' (configured)' : ''}</summary>
+            <summary className="cursor-pointer select-none hover:text-gray-200">HTTPS relay for http:// channels{relayTemplate === DEFAULT_RELAY_TEMPLATE ? ' (default)' : ''}</summary>
             <div className="mt-2 space-y-2">
               <p>
-                Optional. Browsers block http:// streams on an https page. Deploy the free Cloudflare Worker in <code>worker/</code> of this
-                repository (or paste the URL of your own relay that supports <code>?url=</code>) and save it here: http:// channels are then
-                loaded through your relay over https.
+                Browsers block http:// streams on an https page. By default those channels (and any channel whose direct playback fails) are
+                loaded through the HTTPS relay at <code>www.shenouda.nl/iptv-relay/</code>. Paste a different relay URL below to use your own
+                (the Cloudflare Worker in <code>worker/</code>, the PHP relay in <code>relay/php/</code> or the local helper in <code>tools/</code>).
               </p>
               <input
                 value={relayInput}
@@ -469,7 +476,7 @@ function App() {
                 <button type="button" onClick={clearRelay} className="rounded bg-gray-700 px-2 py-1 text-xs text-white hover:bg-gray-600">Clear</button>
               </div>
               {relayError && <p className="text-red-300">{relayError}</p>}
-              {relayTemplate && <p className="break-all text-emerald-300">Active relay: {relayTemplate}</p>}
+              {relayTemplate && <p className="break-all text-emerald-300">Active relay: {relayTemplate}{relayTemplate === DEFAULT_RELAY_TEMPLATE ? ' (default)' : ''}</p>}
             </div>
           </details>
           <div className="p-2 border-t border-gray-700 text-[11px] text-gray-400">
@@ -543,9 +550,9 @@ function App() {
                 )}
                 <div className="absolute inset-0">
                   <VideoPlayer
-                    src={isMixedContent(currentChannel.url)
-                      ? (relayActive ? buildRelayUrl(relayTemplate, currentChannel.url) : toHttps(currentChannel.url))
-                      : currentChannel.url}
+                    src={relayActive
+                      ? buildRelayUrl(relayTemplate, currentChannel.url)
+                      : (isMixedContent(currentChannel.url) ? toHttps(currentChannel.url) : currentChannel.url)}
                     onPlaying={handlePlaying}
                     onError={handlePlayerError}
                   />
