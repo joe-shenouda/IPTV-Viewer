@@ -1,1 +1,78 @@
 # IPTV-Viewer
+
+A full-screen web TV viewer for M3U playlists. Open the page, pick one of the bundled public playlists or drop your own `.m3u` file, and start watching: channels load in a sidebar and the selected stream plays directly in the browser.
+
+**Live demo:** https://joe-shenouda.github.io/IPTV-Viewer/
+
+## Features
+
+- **One-click playlists** - the **TV** button loads a public all-in-one M3U list; **Movies** loads the movie category from the `iptv-org` public playlist.
+- **Bring your own playlist** - drag and drop (or browse) any `.m3u` file. It is read locally in your browser with `FileReader`; the file is never uploaded.
+- **M3U parsing with channel metadata** - reads `#EXTINF` lines for the channel name and `tvg-logo` icon, plus the stream URL on the following line.
+- **Channel sidebar** - shows logos and names, highlights the active channel and lets you switch with one click.
+- **Full-size player** - powered by `react-player` (HLS, DASH and regular HTML5 streams), autoplay with controls.
+- **Dark, full-screen interface** built with React 19 and Tailwind CSS 4.
+
+## Tech stack
+
+| Layer | Choice |
+|---|---|
+| UI | React 19, TypeScript |
+| Build | Vite 8 |
+| Styling | Tailwind CSS 4 (`@tailwindcss/postcss`) |
+| Playback | react-player 3 |
+| File input | react-dropzone 20 |
+| Icons | lucide-react |
+
+## Getting started
+
+Requirements: Node.js 20+ and npm.
+
+```bash
+git clone https://github.com/joe-shenouda/IPTV-Viewer.git
+cd IPTV-Viewer
+npm install
+npm run dev        # http://localhost:5173
+npm run build      # production bundle in dist/
+npm run preview    # preview the production build
+npm run lint       # ESLint
+```
+
+## Usage
+
+1. Open the app (live demo above, or `npm run dev`).
+2. Click **TV** or **Movies** to load a public playlist, or click **Upload M3U** / drop a file.
+3. Pick a channel in the left-hand list. The stream starts playing on the right.
+
+A playlist entry looks like this:
+
+```text
+#EXTM3U
+#EXTINF:-1 tvg-logo="https://example.com/logo.png",My Channel
+https://example.com/live/stream.m3u8
+```
+
+## Notes and limitations
+
+- Streams come from third-party public playlists; availability, quality and legality differ per channel and change without notice. This project does not host, record or proxy any stream.
+- Playback depends on the browser and stream codec; DRM-protected streams will not play.
+- The parser is line-based and expects the usual `#EXTINF` + URL pair; playlists in other formats may not import cleanly.
+- `viewer.html` is an early standalone prototype (Babel in the browser) that the React app no longer uses.
+
+## Project structure
+
+```text
+index.html            Vite entry page
+src/main.tsx          React bootstrap
+src/App.tsx           Playlist loading, M3U parser, channel list, player
+src/index.css         Tailwind import + base styles
+vite.config.ts        Vite + React plugin config
+README.md
+LICENSE               MIT
+```
+
+## License
+
+MIT - see [LICENSE](LICENSE).
+
+Created by [Joe Shenouda](https://www.shenouda.nl) - [shenouda.nl](https://www.shenouda.nl)
