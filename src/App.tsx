@@ -856,6 +856,7 @@ function App() {
             </div>
           </details>
           <div className="p-2 border-t border-gray-700 text-[11px] text-gray-400">
+            <a href="https://joe-shenouda.github.io/" target="_blank" rel="noreferrer" className="mr-2 underline decoration-dotted hover:text-gray-200">More tools by Joe Shenouda</a>
             <span className="mr-1">Source repos:</span>
             {REPO_LINKS.map((link, i) => (
               <span key={link.url}>

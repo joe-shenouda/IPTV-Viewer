@@ -1,5 +1,7 @@
 # IPTV-Viewer
 
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/joe-shenouda/IPTV-Viewer/badge)](https://securityscorecards.dev/viewer/?uri=github.com/joe-shenouda/IPTV-Viewer)
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 [![CI](https://github.com/joe-shenouda/IPTV-Viewer/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/joe-shenouda/IPTV-Viewer/actions/workflows/deploy.yml) [![Live demo](https://img.shields.io/badge/Live%20demo-online-2ea44f?style=flat-square)](https://joe-shenouda.github.io/IPTV-Viewer/)

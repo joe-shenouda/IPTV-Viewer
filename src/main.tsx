@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App.tsx'
 import './index.css'
+import './i18n'
 
 // Browsers reject play() with NotAllowedError when a stream starts without a user gesture, and
 // with AbortError when a source is swapped mid-play(). Selecting a channel is always a click, so
