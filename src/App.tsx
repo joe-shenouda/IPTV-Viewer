@@ -622,13 +622,13 @@ function App() {
           </select>
           <button
             onClick={() => { setSourceId('all'); void loadSource(DEFAULT_SOURCE) }}
-            className="bg-green-500 hover:bg-green-600 px-4 py-2 rounded flex items-center"
+            className="bg-green-700 hover:bg-green-800 px-4 py-2 rounded flex items-center"
           >
             <Tv className="mr-2" /> TV
           </button>
           <button
             onClick={() => { setSourceId('movies'); void loadSource(SOURCES.find((s) => s.id === 'movies') as PlaylistSource) }}
-            className="bg-red-500 hover:bg-red-600 px-4 py-2 rounded flex items-center"
+            className="bg-red-700 hover:bg-red-800 px-4 py-2 rounded flex items-center"
           >
             <Film className="mr-2" /> Movies
           </button>
@@ -645,7 +645,7 @@ function App() {
           <button
             type="button"
             onClick={open}
-            className="bg-blue-500 hover:bg-blue-600 px-4 py-2 rounded flex items-center"
+            className="bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded flex items-center"
           >
             <Upload className="mr-2" /> Upload M3U
           </button>
@@ -921,7 +921,7 @@ function App() {
                     <button
                       type="button"
                       onClick={() => { void copyStreamUrl(currentChannel.url) }}
-                      className="rounded-lg bg-blue-500 hover:bg-blue-600 px-3 py-1.5 text-sm"
+                      className="rounded-lg bg-blue-600 hover:bg-blue-700 px-3 py-1.5 text-sm"
                     >
                       {copiedUrl === currentChannel.url ? 'Copied!' : 'Copy stream URL'}
                     </button>
