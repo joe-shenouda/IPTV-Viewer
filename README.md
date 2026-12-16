@@ -1,5 +1,7 @@
 # IPTV-Viewer
 
+[![CI](https://github.com/joe-shenouda/IPTV-Viewer/actions/workflows/deploy.yml/badge.svg?branch=main)](https://github.com/joe-shenouda/IPTV-Viewer/actions/workflows/deploy.yml) [![Live demo](https://img.shields.io/badge/Live%20demo-online-2ea44f?style=flat-square)](https://joe-shenouda.github.io/IPTV-Viewer/)
+
 A full-screen web TV viewer for M3U playlists. Open the page, pick one of the bundled public playlists or drop your own `.m3u` file, and start watching: channels load in a sidebar and the selected stream plays directly in the browser.
 
 **Live demo:** https://joe-shenouda.github.io/IPTV-Viewer/
