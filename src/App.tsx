@@ -1,12 +1,15 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { useDropzone } from 'react-dropzone'
 import { VideoPlayer } from './components/VideoPlayer'
-import { Tv, Upload, Film, Star, Search, AlertTriangle, ExternalLink, History, Download, WifiOff } from 'lucide-react'
+import { Tv, Upload, Film, Star, Search, AlertTriangle, ExternalLink, History, Download, WifiOff, Share2, CalendarClock } from 'lucide-react'
 import { parseM3U, channelGroupKey, groupChannels, type Channel, type GroupMode } from './lib/m3u'
 import { buildRelayUrl, DEFAULT_RELAY_TEMPLATE, isValidRelayTemplate, RELAY_STORAGE_KEY } from './lib/relay'
 import { addRecent, parseRecents, RECENTS_KEY, type RecentChannel } from './lib/recents'
+import { parseXmltv, programmesForChannel, formatEpgTime, type EpgProgramme } from './lib/epg'
 
 const FAVORITES_KEY = 'iptv-favorites-v1'
+const EPG_KEY = 'iptv-epg-url'
+const SHOW_GUIDE_KEY = 'iptv-show-guide'
 const ITEM_HEIGHT = 52
 const RENDER_WINDOW = 50
 
@@ -79,6 +82,19 @@ function App() {
   const [offline, setOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false)
   const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null)
   const searchRef = useRef<HTMLInputElement>(null)
+  const playerBoxRef = useRef<HTMLDivElement>(null)
+  const filteredRef = useRef<Channel[]>([])
+  const sharedApplied = useRef(false)
+  const [epgProgrammes, setEpgProgrammes] = useState<EpgProgramme[]>([])
+  const [epgUrlInput, setEpgUrlInput] = useState<string>(() => {
+    try { return localStorage.getItem(EPG_KEY) || '' } catch { return '' }
+  })
+  const [epgError, setEpgError] = useState('')
+  const [showGuide, setShowGuide] = useState(false)
+  const [sharedCopied, setSharedCopied] = useState(false)
+  const [epgLoading, setEpgLoading] = useState(false)
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const [favMessage, setFavMessage] = useState('')
   const [playError, setPlayError] = useState('')
   const [scrollTop, setScrollTop] = useState(0)
   const [copiedUrl, setCopiedUrl] = useState('')
@@ -112,6 +128,18 @@ function App() {
 
   // Selecting a channel: for http:// streams on an https page, first probe whether the same stream answers on https://.
   const activateChannel = useCallback((channel: Channel | null) => {
+    try {
+      if (channel) {
+        const params = new URLSearchParams(window.location.search)
+        params.set('channel', channel.url)
+        params.set('name', channel.name)
+        window.history.replaceState(null, '', window.location.pathname + '?' + params.toString() + window.location.hash)
+      } else {
+        window.history.replaceState(null, '', window.location.pathname + window.location.hash)
+      }
+    } catch {
+      // history API unavailable
+    }
     setCurrentChannel(channel)
     setPlayError('')
     setCopiedUrl('')
@@ -150,6 +178,112 @@ function App() {
       }
     })()
   }, [relayTemplate])
+
+  // Open a shared channel link (?channel=<url>&name=<name>) once on load.
+  useEffect(() => {
+    if (sharedApplied.current) return
+    sharedApplied.current = true
+    let shared: Channel | null = null
+    try {
+      const params = new URLSearchParams(window.location.search)
+      const sharedUrl = params.get('channel')
+      if (sharedUrl) shared = { name: params.get('name') || 'Shared channel', url: sharedUrl }
+    } catch {
+      shared = null
+    }
+    if (!shared) return
+    const channelToOpen = shared
+    const timer = window.setTimeout(() => activateChannel(channelToOpen), 0)
+    return () => window.clearTimeout(timer)
+  }, [activateChannel])
+
+  const loadEpg = useCallback(async (rawUrl: string) => {
+    const url = rawUrl.trim()
+    if (!url) return
+    setEpgLoading(true)
+    setEpgError('')
+    try {
+      const response = await fetch(url)
+      if (!response.ok) throw new Error('HTTP ' + response.status)
+      const text = await response.text()
+      const programmes = parseXmltv(text)
+      if (programmes.length === 0) throw new Error('empty')
+      setEpgProgrammes(programmes)
+      try { localStorage.setItem(EPG_KEY, url) } catch { /* ignore */ }
+    } catch {
+      setEpgError('Could not load or parse that XMLTV guide. Check the URL (CORS must be allowed) and that it contains <programme> entries.')
+      setEpgProgrammes([])
+    } finally {
+      setEpgLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    let saved = ''
+    try { saved = localStorage.getItem(EPG_KEY) || '' } catch { /* ignore */ }
+    const initial = saved
+    if (!initial) return
+    const timer = window.setTimeout(() => { void loadEpg(initial) }, 0)
+    return () => window.clearTimeout(timer)
+  }, [loadEpg])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  const epgInfo = currentChannel ? programmesForChannel(epgProgrammes, currentChannel, nowMs) : { list: [] as EpgProgramme[] }
+
+  const shareChannel = async () => {
+    if (!currentChannel) return
+    try {
+      await navigator.clipboard.writeText(window.location.href)
+      setSharedCopied(true)
+      window.setTimeout(() => setSharedCopied(false), 2000)
+    } catch {
+      setSharedCopied(false)
+    }
+  }
+
+  const exportFavorites = () => {
+    const names = new Map<string, string>()
+    channels.forEach((c) => { if (favorites.has(c.url)) names.set(c.url, c.name) })
+    recents.forEach((r) => { if (favorites.has(r.url) && !names.has(r.url)) names.set(r.url, r.name) })
+    const data = Array.from(favorites).map((url) => ({ url, name: names.get(url) || url }))
+    const blob = new Blob([JSON.stringify({ version: 1, favourites: data }, null, 2)], { type: 'application/json' })
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(blob)
+    link.download = 'iptv-favourites.json'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    setFavMessage('Exported ' + data.length + ' favourite(s)')
+  }
+
+  const importFavorites = (file: File | undefined) => {
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => {
+      try {
+        const parsed: unknown = JSON.parse(String(reader.result || ''))
+        const items: unknown[] = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === 'object' && Array.isArray((parsed as { favourites?: unknown[] }).favourites) ? (parsed as { favourites: unknown[] }).favourites : [])
+        const urls = items.map((item) => typeof item === 'string' ? item : (item && typeof item === 'object' && typeof (item as { url?: unknown }).url === 'string' ? (item as { url: string }).url : '')).filter((u) => u)
+        if (urls.length === 0) {
+          setFavMessage('No favourites found in that file')
+          return
+        }
+        setFavorites((prev) => {
+          const next = new Set(prev)
+          urls.forEach((u) => next.add(u))
+          try { localStorage.setItem(FAVORITES_KEY, JSON.stringify(Array.from(next))) } catch { /* ignore */ }
+          return next
+        })
+        setFavMessage('Imported ' + urls.length + ' favourite(s)')
+      } catch {
+        setFavMessage('Could not read that favourites file')
+      }
+    }
+    reader.readAsText(file)
+  }
 
   const processM3UContent = useCallback((content: string, sourceLabel: string) => {
     const newChannels = parseM3U(content)
@@ -279,10 +413,40 @@ function App() {
         setScrollTop(0)
         if (listRef.current) listRef.current.scrollTop = 0
       }
+      if (typing) return
+      if (event.code === 'Space') {
+        const video = document.querySelector('video') as HTMLVideoElement | null
+        if (video) {
+          event.preventDefault()
+          if (video.paused) void video.play().catch(() => { /* user gesture required or unavailable */ })
+          else video.pause()
+        }
+      } else if (event.key === 'f' || event.key === 'F') {
+        const box = playerBoxRef.current
+        if (box) {
+          if (document.fullscreenElement) void document.exitFullscreen()
+          else void box.requestFullscreen().catch(() => { /* not allowed */ })
+        }
+      } else if (event.key === 'm' || event.key === 'M') {
+        const video = document.querySelector('video') as HTMLVideoElement | null
+        if (video) video.muted = !video.muted
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const list = filteredRef.current
+        if (list.length === 0) return
+        event.preventDefault()
+        const idx = currentChannel ? list.findIndex((c) => c.url === currentChannel.url) : -1
+        const nextIdx = event.key === 'ArrowDown' ? (idx < 0 ? 0 : Math.min(list.length - 1, idx + 1)) : (idx < 0 ? list.length - 1 : Math.max(0, idx - 1))
+        const next = list[nextIdx]
+        if (next) {
+          activateChannel(next)
+          setScrollTop(Math.max(0, nextIdx * ITEM_HEIGHT - 120))
+          if (listRef.current) listRef.current.scrollTop = Math.max(0, nextIdx * ITEM_HEIGHT - 120)
+        }
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [search])
+  }, [search, currentChannel, activateChannel])
 
   const handleInstall = async () => {
     if (!installPrompt) return
@@ -324,6 +488,9 @@ function App() {
   })
 
 
+  useEffect(() => {
+    filteredRef.current = filtered
+  }, [filtered])
   const total = filtered.length
   const start = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT) - 5)
   const visible = filtered.slice(start, start + RENDER_WINDOW)
@@ -545,6 +712,30 @@ function App() {
                 </button>
               )}
             </div>
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => { setShowGuide((v) => { const next = !v; try { localStorage.setItem(SHOW_GUIDE_KEY, next ? '1' : '0') } catch { /* ignore */ } return next }) }}
+                aria-pressed={showGuide}
+                className={'flex items-center rounded px-2 py-1 ' + (showGuide ? 'bg-sky-500 text-gray-900' : 'bg-gray-700 text-gray-200 hover:bg-gray-600')}
+              >
+                <CalendarClock className="w-3 h-3 mr-1" /> TV guide
+              </button>
+              {epgInfo.now && (
+                <span className="truncate text-emerald-300" title={epgInfo.now.title}>Now: {epgInfo.now.title} ({formatEpgTime(epgInfo.now.start)}-{formatEpgTime(epgInfo.now.stop)})</span>
+              )}
+              {!epgInfo.now && currentChannel && epgProgrammes.length > 0 && (
+                <span className="text-gray-400">No guide data for this channel</span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1 text-xs">
+              <button type="button" onClick={exportFavorites} className="rounded bg-gray-700 px-2 py-1 text-gray-200 hover:bg-gray-600">Export favs</button>
+              <label className="rounded bg-gray-700 px-2 py-1 text-gray-200 hover:bg-gray-600 cursor-pointer">
+                Import favs
+                <input type="file" accept="application/json,.json" className="hidden" onChange={(e) => { importFavorites(e.target.files?.[0]); e.target.value = '' }} />
+              </label>
+              {favMessage && <span className="text-gray-400">{favMessage}</span>}
+            </div>
             <div className="flex gap-1">
               <input
                 value={customUrl}
@@ -621,6 +812,26 @@ function App() {
             )}
           </div>
           <details className="border-t border-gray-700 px-3 py-2 text-[11px] text-gray-400">
+            <summary className="cursor-pointer select-none hover:text-gray-200">TV guide (XMLTV EPG){epgProgrammes.length > 0 ? ' - ' + epgProgrammes.length.toLocaleString() + ' programmes' : ''}</summary>
+            <div className="mt-2 space-y-2">
+              <p>Paste an XMLTV (.xml / .xml.gz not supported) guide URL to show now/next and the programme guide. Channels match on tvg-id or channel name.</p>
+              <input
+                value={epgUrlInput}
+                onChange={(e) => setEpgUrlInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void loadEpg(epgUrlInput) } }}
+                placeholder="https://example.com/epg.xml"
+                aria-label="XMLTV guide URL"
+                spellCheck={false}
+                className="w-full rounded bg-gray-700 px-2 py-1.5 text-xs text-white outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" onClick={() => { void loadEpg(epgUrlInput) }} disabled={epgLoading} className="rounded bg-blue-500 px-2 py-1 text-xs text-white hover:bg-blue-600 disabled:opacity-50">{epgLoading ? 'Loading...' : 'Load guide'}</button>
+                <button type="button" onClick={() => { setEpgProgrammes([]); setEpgError(''); try { localStorage.removeItem(EPG_KEY) } catch { /* ignore */ } setEpgUrlInput('') }} className="rounded bg-gray-700 px-2 py-1 text-xs text-white hover:bg-gray-600">Clear guide</button>
+              </div>
+              {epgError && <p className="text-red-300">{epgError}</p>}
+            </div>
+          </details>
+          <details className="border-t border-gray-700 px-3 py-2 text-[11px] text-gray-400">
             <summary className="cursor-pointer select-none hover:text-gray-200">HTTPS relay for http:// channels{relayTemplate === DEFAULT_RELAY_TEMPLATE ? ' (default)' : ''}</summary>
             <div className="mt-2 space-y-2">
               <p>
@@ -656,7 +867,39 @@ function App() {
             ))}
           </div>
         </div>
-        <div className="w-3/4 relative bg-black">
+        <div ref={playerBoxRef} className="w-3/4 relative bg-black">
+          {currentChannel && (
+            <button
+              type="button"
+              onClick={() => { void shareChannel() }}
+              title="Copy a link that opens this channel"
+              className="absolute left-3 top-3 z-20 rounded-lg bg-black/65 px-2.5 py-1.5 text-xs font-medium text-white ring-1 ring-white/15 hover:bg-black/85"
+            >
+              <Share2 className="inline w-3.5 h-3.5 mr-1" />{sharedCopied ? 'Link copied!' : 'Share channel'}
+            </button>
+          )}
+          {showGuide && currentChannel && (
+            <div className="absolute bottom-3 left-3 right-3 z-20 max-h-[55%] overflow-y-auto rounded-xl bg-gray-900/95 p-3 text-sm ring-1 ring-white/15">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-semibold">TV guide - {currentChannel.name}</span>
+                <button type="button" onClick={() => setShowGuide(false)} aria-label="Close TV guide" className="rounded bg-white/10 px-2 py-0.5 text-xs hover:bg-white/20">Close</button>
+              </div>
+              {epgInfo.list.length === 0 ? (
+                <p className="text-xs text-gray-400">No guide entries for this channel yet. Open "TV guide (XMLTV EPG)" in the sidebar and load an XMLTV guide URL.</p>
+              ) : (
+                <ul className="space-y-1 text-xs">
+                  {epgInfo.list.slice(Math.max(0, epgInfo.list.findIndex((p) => p.stop > nowMs)), Math.max(0, epgInfo.list.findIndex((p) => p.stop > nowMs)) + 40).map((p, i) => {
+                    const live = p.start <= nowMs && p.stop > nowMs
+                    return (
+                      <li key={p.start + '-' + i} className={'rounded px-2 py-1 ' + (live ? 'bg-sky-500/20 text-sky-200' : 'text-gray-300')}>
+                        <span className="font-mono mr-2">{formatEpgTime(p.start)}-{formatEpgTime(p.stop)}</span>{p.title}{live ? ' (now)' : ''}
+                      </li>
+                    )
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
           {currentChannel ? (
             isMixedContent(currentChannel.url) && blockedMixed ? (
               <div className="flex h-full items-center justify-center p-8 text-center">
@@ -703,7 +946,13 @@ function App() {
               <div className="absolute inset-0">
                 {playError && (
                   <div role="alert" className="absolute inset-x-0 top-0 z-10 bg-red-900/85 border-b border-red-700 p-3 text-sm text-red-100">
-                    {playError}
+                    <p>{playError} Tip: use the buttons below or open the stream URL in VLC for codecs browsers cannot decode.</p>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <button type="button" onClick={() => { if (currentChannel) void copyStreamUrl(currentChannel.url) }} className="rounded bg-white/15 px-2 py-1 text-xs hover:bg-white/25">{currentChannel && copiedUrl === currentChannel.url ? 'Copied!' : 'Copy stream URL'}</button>
+                      {currentChannel && (
+                        <a href={currentChannel.url} target="_blank" rel="noreferrer" className="rounded bg-white/15 px-2 py-1 text-xs hover:bg-white/25">Open stream in new tab</a>
+                      )}
+                    </div>
                   </div>
                 )}
                 {streamPhase === 'connecting' && (
