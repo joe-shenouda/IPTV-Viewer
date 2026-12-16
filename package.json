@@ -8,7 +8,7 @@
     "build": "vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "node --test tests/m3u.test.ts tests/relay.test.ts"
+    "test": "node --test tests/m3u.test.ts tests/relay.test.ts tests/recents.test.ts"
   },
   "dependencies": {
     "lucide-react": "^1.92.0",

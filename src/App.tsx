@@ -1,9 +1,10 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { useDropzone } from 'react-dropzone'
 import { VideoPlayer } from './components/VideoPlayer'
-import { Tv, Upload, Film, Star, Search, AlertTriangle, ExternalLink } from 'lucide-react'
+import { Tv, Upload, Film, Star, Search, AlertTriangle, ExternalLink, History, Download, WifiOff } from 'lucide-react'
 import { parseM3U, channelGroupKey, groupChannels, type Channel, type GroupMode } from './lib/m3u'
 import { buildRelayUrl, DEFAULT_RELAY_TEMPLATE, isValidRelayTemplate, RELAY_STORAGE_KEY } from './lib/relay'
+import { addRecent, parseRecents, RECENTS_KEY, type RecentChannel } from './lib/recents'
 
 const FAVORITES_KEY = 'iptv-favorites-v1'
 const ITEM_HEIGHT = 52
@@ -65,6 +66,19 @@ function App() {
   const [search, setSearch] = useState('')
   const [favorites, setFavorites] = useState<Set<string>>(() => loadFavorites())
   const [favoritesOnly, setFavoritesOnly] = useState(false)
+  const [recents, setRecents] = useState<RecentChannel[]>(() => {
+    try {
+      return parseRecents(localStorage.getItem(RECENTS_KEY))
+    } catch {
+      return []
+    }
+  })
+  const [recentsOnly, setRecentsOnly] = useState(false)
+  const [customUrl, setCustomUrl] = useState('')
+  const [customLoading, setCustomLoading] = useState(false)
+  const [offline, setOffline] = useState(() => typeof navigator !== 'undefined' && navigator.onLine === false)
+  const [installPrompt, setInstallPrompt] = useState<{ prompt: () => Promise<void> } | null>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
   const [playError, setPlayError] = useState('')
   const [scrollTop, setScrollTop] = useState(0)
   const [copiedUrl, setCopiedUrl] = useState('')
@@ -202,7 +216,79 @@ function App() {
     reader.readAsText(file)
   }, [processM3UContent])
 
-  const { getRootProps, getInputProps } = useDropzone({ onDrop, accept: { 'audio/x-mpegurl': ['.m3u', '.m3u8'], 'application/vnd.apple.mpegurl': ['.m3u8'], 'text/plain': ['.m3u', '.m3u8'] } })
+  const { getRootProps, getInputProps, open, isDragActive } = useDropzone({
+    onDrop,
+    noClick: true,
+    accept: { 'audio/x-mpegurl': ['.m3u', '.m3u8'], 'application/vnd.apple.mpegurl': ['.m3u8'], 'text/plain': ['.m3u', '.m3u8'] }
+  })
+
+  const loadCustomUrl = async () => {
+    const url = customUrl.trim()
+    if (!url) return
+    setCustomLoading(true)
+    setStatus('Loading custom playlist...')
+    try {
+      const response = await fetch(url)
+      if (!response.ok) throw new Error('HTTP ' + response.status)
+      const content = await response.text()
+      setSourceId('upload')
+      processM3UContent(content, 'Custom URL')
+      setCustomUrl('')
+    } catch {
+      setStatus('Could not load the playlist URL. Use a reachable .m3u/.m3u8 URL that allows browser requests (CORS).')
+    } finally {
+      setCustomLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    const goOnline = () => setOffline(false)
+    const goOffline = () => setOffline(true)
+    window.addEventListener('online', goOnline)
+    window.addEventListener('offline', goOffline)
+    return () => {
+      window.removeEventListener('online', goOnline)
+      window.removeEventListener('offline', goOffline)
+    }
+  }, [])
+
+  useEffect(() => {
+    const onBeforeInstall = (event: Event) => {
+      event.preventDefault()
+      setInstallPrompt(event as unknown as { prompt: () => Promise<void> })
+    }
+    const onInstalled = () => setInstallPrompt(null)
+    window.addEventListener('beforeinstallprompt', onBeforeInstall)
+    window.addEventListener('appinstalled', onInstalled)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall)
+      window.removeEventListener('appinstalled', onInstalled)
+    }
+  }, [])
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      const typing = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+      if (event.key === '/' && !typing) {
+        event.preventDefault()
+        searchRef.current?.focus()
+      }
+      if (event.key === 'Escape' && document.activeElement === searchRef.current && search) {
+        setSearch('')
+        setScrollTop(0)
+        if (listRef.current) listRef.current.scrollTop = 0
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [search])
+
+  const handleInstall = async () => {
+    if (!installPrompt) return
+    await installPrompt.prompt()
+    setInstallPrompt(null)
+  }
 
   const toggleFavorite = (url: string) => {
     setFavorites((prev) => {
@@ -220,10 +306,18 @@ function App() {
 
   const groupMode: GroupMode = activeSource?.groupMode ?? 'none'
   const groups = groupChannels(channels, groupMode)
+  const recentChannels: Channel[] = recents.map((item) => ({
+    name: item.name,
+    url: item.url,
+    ...(item.icon ? { icon: item.icon } : {}),
+    ...(item.group ? { group: item.group } : {}),
+    ...(item.tvgId ? { tvgId: item.tvgId } : {})
+  }))
+  const baseList = recentsOnly ? recentChannels : channels
 
   const searchQuery = search.trim().toLowerCase()
-  const filtered = channels.filter((c) => {
-    if (group && groupMode !== 'none' && channelGroupKey(c, groupMode) !== group) return false
+  const filtered = baseList.filter((c) => {
+    if (!recentsOnly && group && groupMode !== 'none' && channelGroupKey(c, groupMode) !== group) return false
     if (favoritesOnly && !favorites.has(c.url)) return false
     if (searchQuery && !c.name.toLowerCase().includes(searchQuery)) return false
     return true
@@ -240,7 +334,24 @@ function App() {
 
   const handlePlaying = useCallback(() => {
     setStreamPhase('playing')
-  }, [])
+    if (currentChannel) {
+      setRecents((prev) => {
+        const next = addRecent(prev, {
+          name: currentChannel.name,
+          url: currentChannel.url,
+          ...(currentChannel.icon ? { icon: currentChannel.icon } : {}),
+          ...(currentChannel.group ? { group: currentChannel.group } : {}),
+          ...(currentChannel.tvgId ? { tvgId: currentChannel.tvgId } : {})
+        })
+        try {
+          localStorage.setItem(RECENTS_KEY, JSON.stringify(next))
+        } catch {
+          // storage unavailable; recents still work for this session
+        }
+        return next
+      })
+    }
+  }, [currentChannel])
 
   const handlePlayerError = useCallback((message: string) => {
     const hasRelay = relayTemplate.trim() !== ''
@@ -315,7 +426,13 @@ function App() {
   const resetScroll = () => setScrollTop(0)
 
   return (
-    <div className="flex flex-col h-screen bg-gray-900 text-white">
+    <div {...getRootProps({ className: 'relative flex flex-col h-screen bg-gray-900 text-white' })}>
+      <input {...getInputProps()} />
+      {isDragActive && (
+        <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-blue-900/60 text-lg font-semibold">
+          Drop an M3U playlist to load it
+        </div>
+      )}
       <header className="bg-gray-800 p-4 flex items-center justify-between flex-wrap gap-3">
         <h1 className="text-2xl font-bold flex items-center">
           <Tv className="mr-2" /> Full Screen TV Viewer
@@ -348,12 +465,23 @@ function App() {
           >
             <Film className="mr-2" /> Movies
           </button>
-          <div {...getRootProps()} className="cursor-pointer">
-            <input {...getInputProps()} />
-            <button className="bg-blue-500 hover:bg-blue-600 px-4 py-2 rounded flex items-center">
-              <Upload className="mr-2" /> Upload M3U
+          {installPrompt && (
+            <button type="button" onClick={() => { void handleInstall() }} className="bg-indigo-500 hover:bg-indigo-600 px-4 py-2 rounded flex items-center">
+              <Download className="mr-2" /> Install app
             </button>
-          </div>
+          )}
+          {offline && (
+            <span role="status" className="flex items-center gap-1 rounded bg-amber-500/20 px-2 py-1 text-xs text-amber-200">
+              <WifiOff className="w-3 h-3" /> Offline - cached shell
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={open}
+            className="bg-blue-500 hover:bg-blue-600 px-4 py-2 rounded flex items-center"
+          >
+            <Upload className="mr-2" /> Upload M3U
+          </button>
         </div>
       </header>
       <main className="flex flex-grow overflow-hidden min-h-0">
@@ -366,9 +494,10 @@ function App() {
             <div className="relative">
               <Search className="absolute left-2 top-2.5 w-4 h-4 text-gray-400" />
               <input
+                ref={searchRef}
                 value={search}
                 onChange={(e) => { setSearch(e.target.value); resetScroll(); if (listRef.current) listRef.current.scrollTop = 0 }}
-                placeholder="Search channels"
+                placeholder="Search channels (press /)"
                 aria-label="Search channels"
                 className="w-full pl-8 pr-2 py-1.5 rounded bg-gray-700 text-sm outline-none focus:ring-2 focus:ring-blue-500"
               />
@@ -392,11 +521,47 @@ function App() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => { setFavoritesOnly((v) => !v); resetScroll(); if (listRef.current) listRef.current.scrollTop = 0 }}
+                onClick={() => { setFavoritesOnly((v) => { const next = !v; if (next) setRecentsOnly(false); return next }); resetScroll(); if (listRef.current) listRef.current.scrollTop = 0 }}
                 aria-pressed={favoritesOnly}
                 className={'flex items-center text-xs px-2 py-1 rounded ' + (favoritesOnly ? 'bg-yellow-500 text-gray-900' : 'bg-gray-700 text-gray-200 hover:bg-gray-600')}
               >
                 <Star className="w-3 h-3 mr-1" /> Favourites only ({favorites.size})
+              </button>
+              <button
+                type="button"
+                onClick={() => { setRecentsOnly((v) => { const next = !v; if (next) setFavoritesOnly(false); return next }); resetScroll(); if (listRef.current) listRef.current.scrollTop = 0 }}
+                aria-pressed={recentsOnly}
+                className={'flex items-center text-xs px-2 py-1 rounded ' + (recentsOnly ? 'bg-sky-500 text-gray-900' : 'bg-gray-700 text-gray-200 hover:bg-gray-600')}
+              >
+                <History className="w-3 h-3 mr-1" /> Recently watched ({recents.length})
+              </button>
+              {recentsOnly && recents.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => { setRecents([]); setRecentsOnly(false); try { localStorage.removeItem(RECENTS_KEY) } catch { /* ignore */ } }}
+                  className="text-xs px-2 py-1 rounded bg-gray-700 text-gray-300 hover:bg-gray-600"
+                >
+                  Clear recents
+                </button>
+              )}
+            </div>
+            <div className="flex gap-1">
+              <input
+                value={customUrl}
+                onChange={(e) => setCustomUrl(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void loadCustomUrl() } }}
+                placeholder="Load playlist URL (.m3u)"
+                aria-label="Playlist URL"
+                spellCheck={false}
+                className="min-w-0 flex-1 rounded bg-gray-700 px-2 py-1.5 text-xs text-white outline-none focus:ring-2 focus:ring-blue-500"
+              />
+              <button
+                type="button"
+                onClick={() => { void loadCustomUrl() }}
+                disabled={customLoading || !customUrl.trim()}
+                className="rounded bg-blue-500 px-2 py-1 text-xs text-white hover:bg-blue-600 disabled:opacity-50"
+              >
+                {customLoading ? '...' : 'Load'}
               </button>
             </div>
             {status && <p className="text-xs text-gray-400" role="status">{status}</p>}
@@ -409,7 +574,7 @@ function App() {
           >
             {total === 0 ? (
               <p className="p-4 text-sm text-gray-400">
-                {channels.length === 0 ? 'No playlist loaded yet. Pick a source above or upload an M3U file.' : 'No channels match this filter.'}
+                {recentsOnly ? 'No recently watched channels yet - play a channel and it will appear here.' : channels.length === 0 ? 'No playlist loaded yet. Pick a source above or upload an M3U file.' : 'No channels match this filter.'}
               </p>
             ) : (
               <ul style={{ height: total * ITEM_HEIGHT, position: 'relative' }}>
@@ -550,6 +715,7 @@ function App() {
                 )}
                 <div className="absolute inset-0">
                   <VideoPlayer
+                    key={currentChannel.url}
                     src={relayActive
                       ? buildRelayUrl(relayTemplate, currentChannel.url)
                       : (isMixedContent(currentChannel.url) ? toHttps(currentChannel.url) : currentChannel.url)}

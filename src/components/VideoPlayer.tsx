@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import Hls from 'hls.js'
 
 const MSG_NATIVE = 'This stream could not be loaded. It may be offline, geo-blocked, or use a codec or DRM the browser cannot play.'
@@ -9,6 +9,9 @@ const MSG_MEDIA = 'This channel uses an audio or video codec that browsers canno
 
 export function VideoPlayer(props: { src: string; onPlaying: () => void; onError: (message: string) => void }) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const [muted, setMuted] = useState(false)
+  const [pipActive, setPipActive] = useState(false)
   const onPlayingRef = useRef(props.onPlaying)
   const onErrorRef = useRef(props.onError)
   const { src } = props
@@ -20,6 +23,39 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
   useEffect(() => {
     onErrorRef.current = props.onError
   }, [props.onError])
+
+  const toggleMute = () => {
+    const video = videoRef.current
+    if (!video) return
+    video.muted = !video.muted
+    setMuted(video.muted)
+  }
+
+  const toggleFullscreen = () => {
+    const el = containerRef.current
+    if (!el) return
+    if (document.fullscreenElement) {
+      void document.exitFullscreen()
+    } else {
+      void el.requestFullscreen().catch(() => { /* fullscreen not allowed */ })
+    }
+  }
+
+  const togglePip = async () => {
+    const video = videoRef.current as (HTMLVideoElement & { requestPictureInPicture?: () => Promise<unknown> }) | null
+    if (!video) return
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture()
+        setPipActive(false)
+      } else if (document.pictureInPictureEnabled && typeof video.requestPictureInPicture === 'function') {
+        await video.requestPictureInPicture()
+        setPipActive(true)
+      }
+    } catch {
+      setPipActive(false)
+    }
+  }
 
   useEffect(() => {
     const video = videoRef.current
@@ -187,12 +223,45 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
   }, [src])
 
   return (
-    <video
-      ref={videoRef}
-      controls
-      playsInline
-      className="h-full w-full bg-black"
-      onPlaying={() => onPlayingRef.current()}
-    />
+    <div ref={containerRef} className="relative h-full w-full bg-black">
+      <video
+        ref={videoRef}
+        controls
+        playsInline
+        className="h-full w-full bg-black"
+        onPlaying={() => onPlayingRef.current()}
+      />
+      <div className="absolute right-3 top-3 z-10 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={toggleMute}
+          aria-label={muted ? 'Unmute stream' : 'Mute stream'}
+          title={muted ? 'Unmute' : 'Mute'}
+          className="rounded-lg bg-black/65 px-2.5 py-1.5 text-xs font-medium text-white ring-1 ring-white/15 hover:bg-black/85"
+        >
+          {muted ? 'Unmute' : 'Mute'}
+        </button>
+        {typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+          <button
+            type="button"
+            onClick={() => { void togglePip() }}
+            aria-label={pipActive ? 'Exit picture-in-picture' : 'Picture-in-picture'}
+            title="Picture-in-picture"
+            className="rounded-lg bg-black/65 px-2.5 py-1.5 text-xs font-medium text-white ring-1 ring-white/15 hover:bg-black/85"
+          >
+            {pipActive ? 'Exit PiP' : 'PiP'}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          aria-label="Toggle full screen"
+          title="Full screen"
+          className="rounded-lg bg-black/65 px-2.5 py-1.5 text-xs font-medium text-white ring-1 ring-white/15 hover:bg-black/85"
+        >
+          Full screen
+        </button>
+      </div>
+    </div>
   )
 }

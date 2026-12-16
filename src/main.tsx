@@ -15,6 +15,15 @@ window.addEventListener('unhandledrejection', (event) => {
   }
 })
 
+// Register the offline app-shell service worker in production builds (optional: ignore failures).
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => {
+      // Service workers can be unavailable in private mode or older browsers.
+    })
+  })
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
