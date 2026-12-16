@@ -8,6 +8,8 @@ A full-screen web TV viewer for M3U playlists. Open the page, pick one of the bu
 
 ![IPTV-Viewer screenshot](screenshot.png)
 
+![IPTV-Viewer demo: search channels and start playback](demo.gif)
+
 ## Features
 
 - **Preloaded on open** - the viewer starts by loading the **iptv-org All Channels** playlist (about 11,500 channels), so the channel list is ready immediately without clicking anything.
