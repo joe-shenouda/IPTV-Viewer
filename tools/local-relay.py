@@ -114,7 +114,8 @@ class Handler(BaseHTTPRequestHandler):
             body = text.encode("utf-8")
             self.send_response(upstream.status_code)
             self.cors()
-            self.send_header("Content-Type", ctype or "text/plain; charset=utf-8")
+            safe_ctype = (ctype or "text/plain; charset=utf-8").replace("\n", "").replace("\r", "")
+            self.send_header("Content-Type", safe_ctype)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -124,10 +125,10 @@ class Handler(BaseHTTPRequestHandler):
         for name in ("content-type", "content-range", "accept-ranges", "cache-control"):
             value = upstream.headers.get(name)
             if value:
-                self.send_header(name, value)
+                self.send_header(name, value.replace("\n", "").replace("\r", ""))
         length = upstream.headers.get("Content-Length")
-        if length and not upstream.headers.get("Content-Encoding"):
-            self.send_header("Content-Length", length)
+        if length and length.isdigit() and not upstream.headers.get("Content-Encoding"):
+            self.send_header("Content-Length", length.replace("\n", "").replace("\r", ""))
             chunked = False
         else:
             self.send_header("Transfer-Encoding", "chunked")
