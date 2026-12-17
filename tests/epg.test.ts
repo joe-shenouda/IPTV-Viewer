@@ -27,6 +27,16 @@ test('parseXmltv reads titles, entities, descriptions and skips invalid programm
   assert.deepEqual(progs.map((p) => p.title).sort(), ['Film', 'News & Weather'])
 })
 
+test('parseXmltv strips encoded markup and does not double-decode entities', () => {
+  const tricky = '<tv><programme start="20261216120000 +0000" stop="20261216130000 +0000" channel="c">' +
+    '<title>&lt;b&gt;Encoded &amp;lt;tag&amp;gt;&lt;/b&gt; &amp; safe</title>' +
+    '<desc>&lt;script&gt;alert(1)&lt;/script&gt;plain</desc></programme></tv>'
+  const progs = parseXmltv(tricky)
+  assert.equal(progs.length, 1)
+  assert.equal(progs[0].title, 'Encoded &lt;tag&gt; & safe')
+  assert.equal(progs[0].desc, 'alert(1)plain')
+})
+
 test('programmesForChannel finds now and next by tvgId or name', () => {
   const progs = parseXmltv(xml)
   const midday = Date.UTC(2026, 11, 16, 12, 30, 0)

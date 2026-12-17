@@ -7,6 +7,15 @@ const MSG_TIMEOUT = 'This stream is not responding (timeout). It may be offline 
 const MSG_SEGMENTS = 'The stream started but its video segments could not be loaded (offline, geo-blocked or CORS). Try another channel.'
 const MSG_MEDIA = 'This channel uses an audio or video codec that browsers cannot play (for example MPEG-2 audio or HEVC), or DRM the browser cannot handle. Try another channel or open the stream URL in VLC.'
 
+function normalizeStreamUrl(value: string): string | null {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : null
+  } catch {
+    return null
+  }
+}
+
 export function VideoPlayer(props: { src: string; onPlaying: () => void; onError: (message: string) => void }) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -67,6 +76,11 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
     let nativeHandlers: { loaded?: () => void; error?: () => void; playing?: () => void } = {}
     let hlsNativeFallbackUsed = false
     let mediaResetCount = 0
+    const safeSrc = normalizeStreamUrl(src)
+    if (!safeSrc) {
+      onErrorRef.current(MSG_NATIVE)
+      return
+    }
 
     const fail = (message: string) => {
       if (!destroyed) onErrorRef.current(message)
@@ -119,7 +133,7 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
       video.addEventListener('loadedmetadata', nativeHandlers.loaded)
       video.addEventListener('playing', nativeHandlers.playing)
       video.addEventListener('error', nativeHandlers.error)
-      video.src = src
+      video.src = safeSrc
       video.load()
       if (isHlsStream) {
         // Native HLS can hang without firing an error event (e.g. unsupported MPEG-TS); fail after 8 s.
@@ -157,7 +171,7 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
         }
       }
       hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-        if (hls && !destroyed) hls.loadSource(src)
+        if (hls && !destroyed) hls.loadSource(safeSrc)
       })
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (destroyed) return

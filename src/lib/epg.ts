@@ -14,11 +14,22 @@ export interface ChannelEpg {
 
 function decodeEntities(text: string): string {
   return text
-    .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, '&')
+}
+
+/** Decode once, strip tags until stable and drop leftover angle brackets so text cannot form markup. */
+function cleanText(raw: string): string {
+  let current = decodeEntities(raw)
+  let previous: string
+  do {
+    previous = current
+    current = current.replace(/<[^>]*>/g, '')
+  } while (current !== previous)
+  return current.replace(/[<>]/g, '').trim()
 }
 
 /** Parse XMLTV timestamps like "20261216120000 +0000" into epoch milliseconds. */
@@ -53,11 +64,11 @@ export function parseXmltv(xml: string): EpgProgramme[] {
     const descMatch = /<desc[^>]*>([\s\S]*?)<\/desc>/i.exec(body)
     const channelId = get('channel')
     if (start === null || stop === null || !titleMatch || !channelId) continue
-    const title = decodeEntities(titleMatch[1].replace(/<[^>]+>/g, '')).trim()
+    const title = cleanText(titleMatch[1])
     if (!title) continue
     const programme: EpgProgramme = { channelId, start, stop, title }
     if (descMatch) {
-      const desc = decodeEntities(descMatch[1].replace(/<[^>]+>/g, '')).trim()
+      const desc = cleanText(descMatch[1])
       if (desc) programme.desc = desc
     }
     out.push(programme)
