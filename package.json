@@ -11,7 +11,7 @@
     "test": "node --test tests/m3u.test.ts tests/relay.test.ts tests/recents.test.ts tests/epg.test.ts"
   },
   "dependencies": {
-    "lucide-react": "^1.92.0",
+    "lucide-react": "^1.93.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-dropzone": "^20.2.3",
