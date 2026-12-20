@@ -150,6 +150,13 @@ README.md
 LICENSE               MIT
 ```
 
+## Roadmap
+
+- **Richer EPG:** a day-grid TV guide view with programme reminders on top of the now/next line.
+- **Playlist management:** multiple playlist profiles, drag-to-reorder favourites and M3U export of favourites.
+- **Channel health checks:** optional in-browser stream probing to flag dead channels before you click them.
+- **Casting and TV mode:** Cast/AirPlay handoff where the browser supports it plus a remote-friendly big-screen mode.
+
 ## License
 
 MIT - see [LICENSE](LICENSE).
