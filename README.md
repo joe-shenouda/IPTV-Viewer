@@ -1,5 +1,8 @@
 # IPTV-Viewer
 
+Project page: [www.shenouda.nl/iptv-viewer](https://www.shenouda.nl/iptv-viewer/).
+
+
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/joe-shenouda/IPTV-Viewer/badge)](https://securityscorecards.dev/viewer/?uri=github.com/joe-shenouda/IPTV-Viewer)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
