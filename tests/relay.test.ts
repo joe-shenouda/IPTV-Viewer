@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildRelayUrl, DEFAULT_RELAY_TEMPLATE, isValidRelayTemplate } from '../src/lib/relay.ts'
-import { rewritePlaylist, proxied } from '../worker/relay.js'
+import { rewritePlaylist, proxied, isPrivateHost, resolveAllowedOrigin, isAllowedMediaType } from '../worker/relay.js'
 
 test('buildRelayUrl replaces the {url} placeholder with the encoded stream URL', () => {
   const stream = 'http://edge01.cdn.omxx.net/live/ar/dz/xx/algerian_4kids/index.m3u8'
@@ -52,3 +52,33 @@ test('the default relay template is a valid https relay URL', () => {
   assert.equal(isValidRelayTemplate(DEFAULT_RELAY_TEMPLATE, 'https:'), true)
   assert.equal(buildRelayUrl(DEFAULT_RELAY_TEMPLATE, 'http://a.test/live.m3u8'), 'https://www.shenouda.nl/iptv-relay/?url=http%3A%2F%2Fa.test%2Flive.m3u8')
 })
+
+test('isPrivateHost blocks loopback, RFC1918, metadata, IPv6 private/mapped, and internal names', () => {
+  for (const host of [
+    'localhost', 'foo.localhost', 'printer.local', 'db.internal',
+    '127.0.0.1', '10.0.0.1', '172.16.5.1', '192.168.1.10', '169.254.169.254', '100.64.0.1',
+    '2130706433', '0x7f000001',
+    '::1', '[::1]', 'fc00::1', 'fd12:3456::1', 'fe80::1', '::ffff:127.0.0.1', '::ffff:7f00:1',
+  ]) {
+    assert.equal(isPrivateHost(host), true, `Expected private host to be blocked: ${host}`)
+  }
+  for (const pub of ['edge01.cdn.omxx.net', '8.8.8.8', '1.1.1.1', '2606:4700:4700::1111']) {
+    assert.equal(isPrivateHost(pub), false, `Expected public host to be allowed: ${pub}`)
+  }
+})
+
+test('resolveAllowedOrigin allows portfolio origins and localhost and blocks arbitrary sites', () => {
+  assert.equal(resolveAllowedOrigin('https://joe-shenouda.github.io'), 'https://joe-shenouda.github.io')
+  assert.equal(resolveAllowedOrigin('https://www.shenouda.nl'), 'https://www.shenouda.nl')
+  assert.equal(resolveAllowedOrigin('http://localhost:5173'), 'http://localhost:5173')
+  assert.equal(resolveAllowedOrigin(''), '')
+  assert.equal(resolveAllowedOrigin('https://evil.example'), null)
+  assert.equal(resolveAllowedOrigin('https://custom.example', 'https://custom.example'), 'https://custom.example')
+})
+
+test('isAllowedMediaType accepts HLS/media types and rejects arbitrary HTML documents', () => {
+  assert.equal(isAllowedMediaType('application/vnd.apple.mpegurl', 'http://cdn.test/live.m3u8'), true)
+  assert.equal(isAllowedMediaType('video/mp2t', 'http://cdn.test/seg.ts'), true)
+  assert.equal(isAllowedMediaType('text/html; charset=utf-8', 'http://cdn.test/admin'), false)
+})
+

@@ -1,13 +1,38 @@
 <?php
 // IPTV-Viewer HTTPS relay - https://www.shenouda.nl/iptv-relay/?url=<encoded stream URL>
-// Fetches an http:// or https:// stream, adds CORS headers and rewrites HLS playlists so every
-// variant, key and segment is also fetched through this relay over HTTPS.
+// Fetches an http:// or https:// HLS/media stream, enforces SSRF/TLS/Origin guards, adds CORS
+// headers and rewrites HLS playlists so every variant, key and segment is proxied over HTTPS.
 // Plain PHP 8 (curl). No dependencies, no files written, GET/HEAD only.
 declare(strict_types=1);
 
-const MAX_PLAYLIST_BYTES = 4194304;
+const MAX_PLAYLIST_BYTES = 4194304;     // 4 MiB
+const MAX_STREAM_BYTES = 134217728;     // 128 MiB per request
+const MAX_REDIRECTS = 5;
+const REQUEST_TIMEOUT_SECONDS = 180;
 const UA = 'Mozilla/5.0 (IPTV-Viewer relay)';
 const URI_ATTR = '/URI="([^"]+)"/';
+
+const DEFAULT_ALLOWED_ORIGINS = [
+    'https://joe-shenouda.github.io',
+    'https://www.shenouda.nl',
+    'https://shenouda.nl',
+];
+
+function relay_allowed_origins(): array {
+    $env = getenv('IPTV_RELAY_ALLOWED_ORIGINS');
+    if (is_string($env) && trim($env) !== '') {
+        return array_values(array_filter(array_map('trim', explode(',', $env))));
+    }
+    return DEFAULT_ALLOWED_ORIGINS;
+}
+
+function relay_is_origin_allowed(string $origin): bool {
+    if ($origin === '') return true;
+    $allowed = relay_allowed_origins();
+    if (in_array('*', $allowed, true)) return true;
+    if (in_array($origin, $allowed, true)) return true;
+    return (bool)preg_match('~^https?://(localhost|127\.0\.0\.1)(:\d+)?$~i', $origin);
+}
 
 function relay_origin(): string {
     $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
@@ -77,29 +102,81 @@ function relay_text(int $code, string $message): void {
     exit;
 }
 
-function relay_is_private_host(string $host): bool {
+function relay_is_public_ip(string $ip): bool {
+    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+        return false;
+    }
+    // Reject IPv4-mapped IPv6 addresses whose embedded IPv4 is private/reserved (e.g. ::ffff:127.0.0.1).
+    $packed = @inet_pton($ip);
+    if ($packed === false) return false;
+    if (strlen($packed) === 16 && substr($packed, 0, 12) === "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff") {
+        $v4 = @inet_ntop(substr($packed, 12, 4));
+        if (!is_string($v4) || !filter_var($v4, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Resolve a hostname (A + AAAA) and ensure every returned IP is public.
+ * Returns a single validated public IP string to pin via CURLOPT_RESOLVE, or null if blocked/unresolvable.
+ */
+function relay_resolve_public_ip(string $host): ?string {
     $host = strtolower(trim($host, '[]'));
-    if ($host === 'localhost' || str_ends_with($host, '.localhost') || str_ends_with($host, '.local') || str_ends_with($host, '.internal')) {
-        return true;
+    if (
+        $host === ''
+        || $host === 'localhost'
+        || str_ends_with($host, '.localhost')
+        || str_ends_with($host, '.local')
+        || str_ends_with($host, '.internal')
+    ) {
+        return null;
     }
     $ips = [];
     if (filter_var($host, FILTER_VALIDATE_IP)) {
         $ips[] = $host;
     } else {
-        $v4 = @gethostbynamel($host);
-        if (is_array($v4)) $ips = array_merge($ips, $v4);
-    }
-    foreach ($ips as $ip) {
-        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
-            return true;
+        $records = @dns_get_record($host, DNS_A | DNS_AAAA);
+        if (is_array($records)) {
+            foreach ($records as $rec) {
+                if (!empty($rec['ip'])) $ips[] = $rec['ip'];
+                if (!empty($rec['ipv6'])) $ips[] = $rec['ipv6'];
+            }
+        }
+        if (empty($ips)) {
+            $v4 = @gethostbynamel($host);
+            if (is_array($v4)) $ips = array_merge($ips, $v4);
         }
     }
+    if (empty($ips)) return null;
+    foreach ($ips as $ip) {
+        if (!relay_is_public_ip($ip)) return null;
+    }
+    return $ips[0];
+}
+
+function relay_is_allowed_media_type(string $ctype, string $url, string $head): bool {
+    $ct = strtolower(trim(explode(';', $ctype)[0]));
+    if ($ct === '' || str_starts_with($ct, 'video/') || str_starts_with($ct, 'audio/')) return true;
+    if (str_contains($ct, 'mpegurl') || $ct === 'application/octet-stream' || $ct === 'binary/octet-stream' || $ct === 'application/mp2t') {
+        return true;
+    }
+    if (preg_match('~\.(m3u8?|ts|m4s|mp4|aac|mp3|key)($|\?)~i', $url)) return true;
+    if (str_starts_with(ltrim($head), '#EXTM3U')) return true;
     return false;
 }
 
-header('Access-Control-Allow-Origin: *');
+$reqOrigin = isset($_SERVER['HTTP_ORIGIN']) ? trim((string)$_SERVER['HTTP_ORIGIN']) : '';
+if (!relay_is_origin_allowed($reqOrigin)) {
+    relay_text(403, 'Origin is not allowed by this relay');
+}
+if ($reqOrigin !== '') {
+    header('Access-Control-Allow-Origin: ' . $reqOrigin);
+    header('Vary: Origin');
+}
 header('Access-Control-Allow-Methods: GET, HEAD, OPTIONS');
-header('Access-Control-Allow-Headers: *');
+header('Access-Control-Allow-Headers: Range, Accept, Content-Type');
 header('Access-Control-Expose-Headers: content-type, content-length, content-range, accept-ranges');
 
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
@@ -123,99 +200,128 @@ $target = isset($_GET['url']) ? trim((string)$_GET['url']) : '';
 if ($target === '') {
     relay_text(400, 'Missing url parameter. Use /iptv-relay/?url=<encoded stream URL>');
 }
-$parts = parse_url($target);
-if (!$parts || empty($parts['scheme']) || empty($parts['host'])) {
-    relay_text(400, 'Invalid url parameter');
-}
-$scheme = strtolower($parts['scheme']);
-if ($scheme !== 'http' && $scheme !== 'https') {
-    relay_text(400, 'Only http:// and https:// URLs are allowed');
-}
-if (relay_is_private_host($parts['host'])) {
-    relay_text(403, 'Private or loopback addresses are not allowed');
-}
 
-$state = [
-    'status' => 200,
-    'headers' => [],
-    'buf' => '',
-    'mode' => null,
-    'playlist' => false,
-    'sent' => false,
-];
-
-$ch = curl_init($target);
 $reqHeaders = ['User-Agent: ' . UA, 'Accept: */*'];
 if (!empty($_SERVER['HTTP_RANGE'])) {
     $reqHeaders[] = 'Range: ' . $_SERVER['HTTP_RANGE'];
 }
-curl_setopt_array($ch, [
-    CURLOPT_FOLLOWLOCATION => true,
-    CURLOPT_MAXREDIRS => 5,
-    CURLOPT_CONNECTTIMEOUT => 8,
-    CURLOPT_TIMEOUT => 0,
-    CURLOPT_LOW_SPEED_LIMIT => 1,
-    CURLOPT_LOW_SPEED_TIME => 25,
-    CURLOPT_SSL_VERIFYPEER => false,
-    CURLOPT_SSL_VERIFYHOST => 0,
-    CURLOPT_HTTPHEADER => $reqHeaders,
-    CURLOPT_NOBODY => ($method === 'HEAD'),
-    CURLOPT_HEADERFUNCTION => function ($ch, $line) use (&$state) {
-        $len = strlen($line);
-        $trim = trim($line);
-        if (preg_match('~^HTTP/\S+\s+(\d{3})~', $trim, $m)) {
-            $state['status'] = (int)$m[1];
-            $state['headers'] = [];
-        } elseif (strpos($trim, ':') !== false) {
-            [$k, $v] = explode(':', $trim, 2);
-            $state['headers'][strtolower(trim($k))] = trim($v);
-        }
-        return $len;
-    },
-    CURLOPT_WRITEFUNCTION => function ($ch, $chunk) use (&$state, $origin, $method) {
-        $len = strlen($chunk);
-        if ($state['mode'] === null) {
-            $ctype = strtolower($state['headers']['content-type'] ?? '');
-            $head = ltrim(substr($chunk, 0, 64));
-            $url = curl_getinfo($ch, CURLINFO_EFFECTIVE_URL) ?: '';
-            $looksPlaylist = str_contains($ctype, 'mpegurl')
-                || (bool)preg_match('~\.m3u8?($|\?)~i', $url)
-                || str_starts_with($head, '#EXTM3U');
-            if ($looksPlaylist) {
-                $state['mode'] = 'playlist';
-            } else {
-                $state['mode'] = 'stream';
+
+// Validate initial target and follow up to MAX_REDIRECTS manually so every hop is SSRF-checked & IP-pinned.
+$currentUrl = $target;
+$state = null;
+$err = '';
+
+for ($hop = 0; $hop <= MAX_REDIRECTS; $hop++) {
+    $parts = parse_url($currentUrl);
+    if (!$parts || empty($parts['scheme']) || empty($parts['host'])) {
+        relay_text(400, 'Invalid url parameter');
+    }
+    $scheme = strtolower($parts['scheme']);
+    if ($scheme !== 'http' && $scheme !== 'https') {
+        relay_text(400, 'Only http:// and https:// URLs are allowed');
+    }
+    $host = strtolower(trim($parts['host'], '[]'));
+    $port = isset($parts['port']) ? (int)$parts['port'] : ($scheme === 'https' ? 443 : 80);
+    $pinnedIp = relay_resolve_public_ip($host);
+    if ($pinnedIp === null) {
+        relay_text(403, 'Private, loopback, or unresolvable addresses are not allowed');
+    }
+
+    $state = [
+        'status' => 200,
+        'headers' => [],
+        'buf' => '',
+        'mode' => null,
+        'sent' => false,
+        'bytes' => 0,
+        'rejected_mime' => false,
+    ];
+
+    $ch = curl_init($currentUrl);
+    $resolveEntry = $host . ':' . $port . ':' . (str_contains($pinnedIp, ':') ? '[' . $pinnedIp . ']' : $pinnedIp);
+    curl_setopt_array($ch, [
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_RESOLVE => [$resolveEntry],
+        CURLOPT_CONNECTTIMEOUT => 8,
+        CURLOPT_TIMEOUT => REQUEST_TIMEOUT_SECONDS,
+        CURLOPT_LOW_SPEED_LIMIT => 1,
+        CURLOPT_LOW_SPEED_TIME => 25,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+        CURLOPT_HTTPHEADER => $reqHeaders,
+        CURLOPT_NOBODY => ($method === 'HEAD'),
+        CURLOPT_HEADERFUNCTION => function ($ch, $line) use (&$state) {
+            $len = strlen($line);
+            $trim = trim($line);
+            if (preg_match('~^HTTP/\S+\s+(\d{3})~', $trim, $m)) {
+                $state['status'] = (int)$m[1];
+                $state['headers'] = [];
+            } elseif (strpos($trim, ':') !== false) {
+                [$k, $v] = explode(':', $trim, 2);
+                $state['headers'][strtolower(trim($k))] = trim($v);
             }
-        }
-        if ($state['mode'] === 'playlist') {
-            if (strlen($state['buf']) + $len > MAX_PLAYLIST_BYTES) return 0;
-            $state['buf'] .= $chunk;
             return $len;
-        }
-        // stream mode: send headers with the first chunk, then stream through
-        if (!$state['sent']) {
-            $state['sent'] = true;
-            http_response_code($state['status']);
-            $ctype = $state['headers']['content-type'] ?? 'application/octet-stream';
-            header('Content-Type: ' . $ctype);
-            foreach (['content-range', 'accept-ranges', 'cache-control'] as $h) {
-                if (!empty($state['headers'][$h])) header(ucwords($h, '-') . ': ' . $state['headers'][$h]);
+        },
+        CURLOPT_WRITEFUNCTION => function ($ch, $chunk) use (&$state, $currentUrl, $method) {
+            $len = strlen($chunk);
+            if (in_array($state['status'], [301, 302, 303, 307, 308], true) && !empty($state['headers']['location'])) {
+                return $len;
             }
-            $clen = $state['headers']['content-length'] ?? '';
-            $enc = strtolower($state['headers']['content-encoding'] ?? '');
-            if ($clen !== '' && $enc === '') header('Content-Length: ' . $clen);
-            while (ob_get_level() > 0) { ob_end_clean(); }
-            if ($method === 'HEAD') return 0;
+            if ($state['mode'] === null) {
+                $ctype = strtolower($state['headers']['content-type'] ?? '');
+                $head = ltrim(substr($chunk, 0, 64));
+                if (!relay_is_allowed_media_type($ctype, $currentUrl, $head)) {
+                    $state['rejected_mime'] = true;
+                    return 0;
+                }
+                $looksPlaylist = str_contains($ctype, 'mpegurl')
+                    || (bool)preg_match('~\.m3u8?($|\?)~i', $currentUrl)
+                    || str_starts_with($head, '#EXTM3U');
+                $state['mode'] = $looksPlaylist ? 'playlist' : 'stream';
+            }
+            if ($state['mode'] === 'playlist') {
+                if (strlen($state['buf']) + $len > MAX_PLAYLIST_BYTES) return 0;
+                $state['buf'] .= $chunk;
+                return $len;
+            }
+            if ($state['bytes'] + $len > MAX_STREAM_BYTES) return 0;
+            $state['bytes'] += $len;
+            if (!$state['sent']) {
+                $state['sent'] = true;
+                http_response_code($state['status']);
+                $ctype = $state['headers']['content-type'] ?? 'application/octet-stream';
+                header('Content-Type: ' . $ctype);
+                foreach (['content-range', 'accept-ranges', 'cache-control'] as $h) {
+                    if (!empty($state['headers'][$h])) header(ucwords($h, '-') . ': ' . $state['headers'][$h]);
+                }
+                $clen = $state['headers']['content-length'] ?? '';
+                $enc = strtolower($state['headers']['content-encoding'] ?? '');
+                if ($clen !== '' && $enc === '') header('Content-Length: ' . $clen);
+                while (ob_get_level() > 0) { ob_end_clean(); }
+                if ($method === 'HEAD') return 0;
+            }
+            echo $chunk;
+            flush();
+            return $len;
+        },
+    ]);
+    curl_exec($ch);
+    $err = curl_error($ch);
+    curl_close($ch);
+
+    if (in_array($state['status'], [301, 302, 303, 307, 308], true) && !empty($state['headers']['location'])) {
+        if ($hop === MAX_REDIRECTS) {
+            relay_text(502, 'Too many upstream redirects');
         }
-        echo $chunk;
-        flush();
-        return $len;
-    },
-]);
-curl_exec($ch);
-$err = curl_error($ch);
-$effective = curl_getinfo($ch, CURLINFO_EFFECTIVE_URL) ?: $target;
-curl_close($ch);
+        $currentUrl = relay_absolute($state['headers']['location'], $currentUrl);
+        continue;
+    }
+    break;
+}
+
+if ($state['rejected_mime']) {
+    relay_text(415, 'Upstream response is not an allowed HLS playlist or media stream');
+}
 
 if ($state['mode'] === 'playlist') {
     $text = $state['buf'];
@@ -223,7 +329,7 @@ if ($state['mode'] === 'playlist') {
         relay_text(502, 'Upstream request failed: ' . $err);
     }
     if (str_starts_with(ltrim($text), '#EXTM3U')) {
-        $rewritten = relay_rewrite_playlist($text, $effective, $origin);
+        $rewritten = relay_rewrite_playlist($text, $currentUrl, $origin);
         http_response_code(200);
         header('Content-Type: application/vnd.apple.mpegurl');
         header('Cache-Control: no-cache');
