@@ -11,7 +11,7 @@
     "test": "node --test tests/m3u.test.ts tests/relay.test.ts tests/recents.test.ts tests/epg.test.ts"
   },
   "dependencies": {
-    "lucide-react": "^1.93.0",
+    "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-dropzone": "^20.2.3",
@@ -21,17 +21,17 @@
     "@eslint/js": "^10.0.1",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "autoprefixer": "^10.7.1",
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
-    "globals": "^17.15.0",
+    "globals": "^17.15.1",
     "postcss": "^8.5.35",
     "tailwindcss": "^4.3.5",
     "typescript": "^6.0.3",
-    "typescript-eslint": "^8.76.0",
-    "vite": "^8.4.4",
+    "typescript-eslint": "^8.77.0",
+    "vite": "^8.4.5",
     "@tailwindcss/postcss": "^4.3.5"
   },
   "overrides": {
