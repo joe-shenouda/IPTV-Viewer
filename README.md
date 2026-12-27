@@ -11,9 +11,9 @@ A full-screen web TV viewer for M3U playlists. Open the page, pick one of the bu
 
 **Live demo:** https://joe-shenouda.github.io/IPTV-Viewer/
 
-![IPTV-Viewer screenshot](screenshot.png)
+![IPTV-Viewer Pro Broadcast Studio: 2x2 Quad Wall with Al Jazeera English, DW English and France 24 English playing](screenshot.png)
 
-![IPTV-Viewer demo: search channels and start playback](demo.gif)
+![IPTV-Viewer demo: searching channels, playing a live stream, opening the telemetry HUD and pinning channels to the Quad Wall](demo.gif)
 
 ## Features
 
