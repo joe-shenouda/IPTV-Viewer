@@ -17,6 +17,10 @@ A full-screen web TV viewer for M3U playlists. Open the page, pick one of the bu
 
 ## Features
 
+- **2×2 Multi-View Broadcast Quad Wall (`Q`):** Pin up to 4 live streams simultaneously from the channel list, click any tile's speaker button to solo its audio, expand to full view, or persist your wall across reloads.
+- **Live Stream Telemetry HUD & HLS Quality Picker:** Toggle real-time stream diagnostics (`Stats` button) showing engine (`hls.js` / native), resolution, bitrate (Mbps), buffer ahead (s), and dropped frames, plus manual HLS quality level switching when multi-variant playlists are available.
+- **Sleep Timer & M3U Playlist Export:** Built-in `15m` / `30m` / `60m` auto-pause sleep timer, live Now-Playing EPG progress bar, and 1-click **Export `.m3u`** of your current filtered view or favourites for VLC/Kodi.
+- **Keyboard Remote Shortcuts:** `Space` play/pause, `↑`/`↓` or `J`/`K` channel zap, `F` fullscreen, `M` mute, `P` Picture-in-Picture, `Q` Quad Wall, `/` focus search, `Esc` clear search.
 - **Preloaded on open** - the viewer starts by loading the **iptv-org All Channels** playlist (about 11,500 channels), so the channel list is ready immediately without clicking anything.
 - **Playlist source picker** - a dropdown lists only the **iptv-org/iptv** playlists: All Channels (`index.m3u`), Grouped by Category (`index.category.m3u`), Grouped by Country (`index.country.m3u`), Grouped by Language (`index.language.m3u`) and Movies (`categories/movies.m3u`). A link to `iptv-org/iptv` sits at the bottom of the sidebar.
 - **Group navigation** - a second dropdown in the sidebar lets you pick your country (e.g. Netherlands (155)), language (e.g. Dutch (184)) or category (e.g. News (1,080)) with channel counts next to every option; Movies are grouped by country derived from each channel's `tvg-id` (e.g. United States (197)). Search, favourites and the virtualised list all work inside the selected group, and the group resets when you switch source.

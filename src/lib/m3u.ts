@@ -111,3 +111,23 @@ export function groupChannels(channels: Channel[], mode: GroupMode): { name: str
       return a.name.localeCompare(b.name)
     })
 }
+
+function escapeM3UAttr(value: string): string {
+  return value.replace(/["\r\n]/g, ' ').trim()
+}
+
+/** Serialize channels back to a clean #EXTM3U playlist for VLC, Kodi, or backup. */
+export function serializeM3U(channels: Channel[]): string {
+  const lines = ['#EXTM3U']
+  for (const ch of channels) {
+    if (!ch.name || !ch.url) continue
+    const attrs: string[] = []
+    if (ch.tvgId) attrs.push(`tvg-id="${escapeM3UAttr(ch.tvgId)}"`)
+    if (ch.icon) attrs.push(`tvg-logo="${escapeM3UAttr(ch.icon)}"`)
+    if (ch.group) attrs.push(`group-title="${escapeM3UAttr(ch.group)}"`)
+    const attrStr = attrs.length > 0 ? ' ' + attrs.join(' ') : ''
+    lines.push(`#EXTINF:-1${attrStr},${ch.name.replace(/[\r\n]/g, ' ').trim()}`)
+    lines.push(ch.url.trim())
+  }
+  return lines.join('\n') + '\n'
+}

@@ -91,3 +91,11 @@ export function formatEpgTime(ms: number): string {
   const d = new Date(ms)
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
 }
+
+/** Return 0..100 completion percentage for a live EPG programme at timestamp `now`. */
+export function programmeProgress(programme: EpgProgramme, now: number): number {
+  const span = programme.stop - programme.start
+  if (span <= 0) return 0
+  const pct = ((now - programme.start) / span) * 100
+  return Math.max(0, Math.min(100, Math.round(pct)))
+}
