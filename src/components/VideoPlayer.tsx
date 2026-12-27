@@ -16,22 +16,55 @@ function normalizeStreamUrl(value: string): string | null {
   }
 }
 
-export function VideoPlayer(props: { src: string; onPlaying: () => void; onError: (message: string) => void }) {
+export interface StreamStats {
+  resolution: string
+  bitrateKbps: number
+  bufferSec: number
+  droppedFrames: number
+  engine: 'hls.js' | 'native'
+}
+
+export interface QualityLevel {
+  index: number
+  label: string
+}
+
+export function VideoPlayer(props: {
+  src: string
+  onPlaying: () => void
+  onError: (message: string) => void
+  forcedMuted?: boolean
+  compact?: boolean
+  showStatsDefault?: boolean
+}) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
-  const [muted, setMuted] = useState(false)
+  const hlsRef = useRef<Hls | null>(null)
+  const [muted, setMuted] = useState(Boolean(props.forcedMuted))
   const [pipActive, setPipActive] = useState(false)
+  const [showStats, setShowStats] = useState(Boolean(props.showStatsDefault))
+  const [levels, setLevels] = useState<QualityLevel[]>([])
+  const [selectedLevel, setSelectedLevel] = useState<number>(-1)
+  const [stats, setStats] = useState<StreamStats>({
+    resolution: '--',
+    bitrateKbps: 0,
+    bufferSec: 0,
+    droppedFrames: 0,
+    engine: 'native'
+  })
   const onPlayingRef = useRef(props.onPlaying)
   const onErrorRef = useRef(props.onError)
-  const { src } = props
+  const { src, forcedMuted, compact } = props
 
-  // Keep the latest callbacks in refs so the player is only re-created when the stream URL changes.
+  useEffect(() => { onPlayingRef.current = props.onPlaying }, [props.onPlaying])
+  useEffect(() => { onErrorRef.current = props.onError }, [props.onError])
+
   useEffect(() => {
-    onPlayingRef.current = props.onPlaying
-  }, [props.onPlaying])
-  useEffect(() => {
-    onErrorRef.current = props.onError
-  }, [props.onError])
+    if (forcedMuted === undefined) return
+    const video = videoRef.current
+    if (video) video.muted = forcedMuted
+    setMuted(forcedMuted)
+  }, [forcedMuted])
 
   const toggleMute = () => {
     const video = videoRef.current
@@ -66,6 +99,39 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
     }
   }
 
+  const changeQuality = (levelIdx: number) => {
+    setSelectedLevel(levelIdx)
+    if (hlsRef.current) hlsRef.current.currentLevel = levelIdx
+  }
+
+  useEffect(() => {
+    if (!showStats) return
+    const timer = window.setInterval(() => {
+      const video = videoRef.current
+      if (!video) return
+      const res = video.videoWidth > 0 ? `${video.videoWidth}×${video.videoHeight}` : '--'
+      let bufferSec = 0
+      if (video.buffered && video.buffered.length > 0) {
+        bufferSec = Math.max(0, video.buffered.end(video.buffered.length - 1) - video.currentTime)
+      }
+      const q = typeof video.getVideoPlaybackQuality === 'function' ? video.getVideoPlaybackQuality() : null
+      const hls = hlsRef.current
+      let bitrateKbps = 0
+      if (hls && hls.levels && hls.levels.length > 0) {
+        const lvl = hls.levels[hls.currentLevel >= 0 ? hls.currentLevel : 0]
+        if (lvl && lvl.bitrate) bitrateKbps = Math.round(lvl.bitrate / 1000)
+      }
+      setStats({
+        resolution: res,
+        bitrateKbps,
+        bufferSec: Number(bufferSec.toFixed(1)),
+        droppedFrames: q ? q.droppedVideoFrames : 0,
+        engine: hls ? 'hls.js' : 'native'
+      })
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [showStats])
+
   useEffect(() => {
     const video = videoRef.current
     if (!video || !src) return
@@ -81,25 +147,18 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
       onErrorRef.current(MSG_NATIVE)
       return
     }
+    if (forcedMuted !== undefined) video.muted = forcedMuted
+    setLevels([])
+    setSelectedLevel(-1)
 
-    const fail = (message: string) => {
-      if (!destroyed) onErrorRef.current(message)
-    }
-    const clearWatchdog = () => {
-      if (watchdog !== null) {
-        window.clearTimeout(watchdog)
-        watchdog = null
-      }
-    }
+    const fail = (message: string) => { if (!destroyed) onErrorRef.current(message) }
+    const clearWatchdog = () => { if (watchdog !== null) { window.clearTimeout(watchdog); watchdog = null } }
     const cleanupHls = () => {
       if (hls) {
-        try {
-          hls.destroy()
-        } catch {
-          // ignore destroy errors
-        }
+        try { hls.destroy() } catch { /* ignore */ }
         hls = null
       }
+      hlsRef.current = null
     }
     const removeNativeHandlers = () => {
       if (nativeHandlers.loaded) video.removeEventListener('loadedmetadata', nativeHandlers.loaded)
@@ -122,7 +181,7 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
       removeNativeHandlers()
       nativeHandlers.loaded = () => {
         clearWatchdog()
-        if (!destroyed) void video.play().catch(() => { /* NotAllowedError is guarded globally in main.tsx */ })
+        if (!destroyed) void video.play().catch(() => { /* guarded globally */ })
       }
       nativeHandlers.playing = () => clearWatchdog()
       nativeHandlers.error = () => {
@@ -136,7 +195,6 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
       video.src = safeSrc
       video.load()
       if (isHlsStream) {
-        // Native HLS can hang without firing an error event (e.g. unsupported MPEG-TS); fail after 8 s.
         watchdog = window.setTimeout(() => {
           if (destroyed) return
           if (video.readyState < 2) fail(MSG_TIMEOUT)
@@ -156,32 +214,31 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
         fragLoadingTimeOut: 15000,
         fragLoadingMaxRetry: 2
       })
+      hlsRef.current = hls
       const fallbackToNative = (message: string) => {
-        if (hlsNativeFallbackUsed) {
-          fail(message)
-          return
-        }
+        if (hlsNativeFallbackUsed) { fail(message); return }
         hlsNativeFallbackUsed = true
         cleanupHls()
-        if (nativeHls) {
-          resetVideo()
-          startNative(true)
-        } else {
-          fail(message)
-        }
+        if (nativeHls) { resetVideo(); startNative(true) }
+        else fail(message)
       }
       hls.on(Hls.Events.MEDIA_ATTACHED, () => {
         if (hls && !destroyed) hls.loadSource(safeSrc)
       })
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      hls.on(Hls.Events.MANIFEST_PARSED, (_ev, data) => {
         if (destroyed) return
+        if (data && Array.isArray(data.levels) && data.levels.length > 1) {
+          setLevels(data.levels.map((lvl, idx) => ({
+            index: idx,
+            label: lvl.height ? `${lvl.height}p` : `${Math.round((lvl.bitrate || 0) / 1000)}k`
+          })))
+        }
         void video.play().catch(() => { /* guarded globally */ })
       })
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (destroyed) return
         const details = String(data.details ?? '')
         if (!data.fatal) {
-          // Chromium cannot decode some codecs (e.g. MPEG-2 audio); hls.js keeps resetting the MediaSource forever.
           if (details === 'mediaSourceRequiresReset' || details === 'bufferAppendError') {
             mediaResetCount += 1
             if (mediaResetCount >= 4) fail(MSG_MEDIA)
@@ -189,27 +246,15 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
           return
         }
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-          if (/manifest|levelLoad/i.test(details) && !/TimeOut/i.test(details)) {
-            fallbackToNative(MSG_CORS)
-          } else if (/TimeOut/i.test(details)) {
-            fallbackToNative(MSG_TIMEOUT)
-          } else if (!retriedFragment && hls) {
-            retriedFragment = true
-            hls.startLoad()
-          } else {
-            fallbackToNative(MSG_SEGMENTS)
-          }
+          if (/manifest|levelLoad/i.test(details) && !/TimeOut/i.test(details)) fallbackToNative(MSG_CORS)
+          else if (/TimeOut/i.test(details)) fallbackToNative(MSG_TIMEOUT)
+          else if (!retriedFragment && hls) { retriedFragment = true; hls.startLoad() }
+          else fallbackToNative(MSG_SEGMENTS)
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           if (!retriedFragment && hls) {
             retriedFragment = true
-            try {
-              hls.recoverMediaError()
-            } catch {
-              fallbackToNative(MSG_MEDIA)
-            }
-          } else {
-            fallbackToNative(MSG_MEDIA)
-          }
+            try { hls.recoverMediaError() } catch { fallbackToNative(MSG_MEDIA) }
+          } else fallbackToNative(MSG_MEDIA)
         } else {
           fallbackToNative('This stream could not be played in the browser.')
         }
@@ -234,48 +279,80 @@ export function VideoPlayer(props: { src: string; onPlaying: () => void; onError
       cleanupHls()
       resetVideo()
     }
-  }, [src])
+  }, [src, forcedMuted])
 
   return (
     <div ref={containerRef} className="relative h-full w-full bg-black">
       <video
         ref={videoRef}
-        controls
+        controls={!compact}
         playsInline
+        muted={muted}
         className="h-full w-full bg-black"
         onPlaying={() => onPlayingRef.current()}
       />
-      <div className="absolute right-3 top-3 z-10 flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={toggleMute}
-          aria-label={muted ? 'Unmute stream' : 'Mute stream'}
-          title={muted ? 'Unmute' : 'Mute'}
-          className="rounded-lg bg-black/65 px-2.5 py-1.5 text-xs font-medium text-white ring-1 ring-white/15 hover:bg-black/85"
-        >
-          {muted ? 'Unmute' : 'Mute'}
-        </button>
-        {typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+      {showStats && (
+        <div className="pointer-events-none absolute left-3 bottom-14 z-20 rounded-lg bg-black/80 px-3 py-2 font-mono text-[11px] text-emerald-300 ring-1 ring-emerald-400/30">
+          <div>Engine: {stats.engine} · Res: {stats.resolution}</div>
+          <div>Bitrate: {stats.bitrateKbps > 0 ? `${(stats.bitrateKbps / 1000).toFixed(2)} Mbps` : 'auto'} · Buffer: {stats.bufferSec}s</div>
+          <div>Dropped frames: {stats.droppedFrames}</div>
+        </div>
+      )}
+      {!compact && (
+        <div className="absolute right-3 top-3 z-10 flex flex-wrap items-center gap-2">
+          {levels.length > 1 && (
+            <select
+              aria-label="Stream quality"
+              value={selectedLevel}
+              onChange={(e) => changeQuality(Number(e.target.value))}
+              className="rounded-lg bg-black/75 px-2 py-1.5 text-xs font-medium text-white ring-1 ring-white/20 outline-none"
+            >
+              <option value={-1}>Auto quality</option>
+              {levels.map((l) => (
+                <option key={l.index} value={l.index}>{l.label}</option>
+              ))}
+            </select>
+          )}
           <button
             type="button"
-            onClick={() => { void togglePip() }}
-            aria-label={pipActive ? 'Exit picture-in-picture' : 'Picture-in-picture'}
-            title="Picture-in-picture"
+            onClick={() => setShowStats((v) => !v)}
+            aria-pressed={showStats}
+            title="Toggle stream telemetry HUD"
+            className={'rounded-lg px-2.5 py-1.5 text-xs font-medium ring-1 ring-white/15 ' + (showStats ? 'bg-emerald-600/80 text-white' : 'bg-black/65 text-white hover:bg-black/85')}
+          >
+            Stats
+          </button>
+          <button
+            type="button"
+            onClick={toggleMute}
+            aria-label={muted ? 'Unmute stream' : 'Mute stream'}
+            title={muted ? 'Unmute (M)' : 'Mute (M)'}
             className="rounded-lg bg-black/65 px-2.5 py-1.5 text-xs font-medium text-white ring-1 ring-white/15 hover:bg-black/85"
           >
-            {pipActive ? 'Exit PiP' : 'PiP'}
+            {muted ? 'Unmute' : 'Mute'}
           </button>
-        )}
-        <button
-          type="button"
-          onClick={toggleFullscreen}
-          aria-label="Toggle full screen"
-          title="Full screen"
-          className="rounded-lg bg-black/65 px-2.5 py-1.5 text-xs font-medium text-white ring-1 ring-white/15 hover:bg-black/85"
-        >
-          Full screen
-        </button>
-      </div>
+          {typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+            <button
+              type="button"
+              onClick={() => { void togglePip() }}
+              aria-label={pipActive ? 'Exit picture-in-picture' : 'Picture-in-picture'}
+              title="Picture-in-picture (P)"
+              className="rounded-lg bg-black/65 px-2.5 py-1.5 text-xs font-medium text-white ring-1 ring-white/15 hover:bg-black/85"
+            >
+              {pipActive ? 'Exit PiP' : 'PiP'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            aria-label="Toggle full screen"
+            title="Full screen (F)"
+            className="rounded-lg bg-black/65 px-2.5 py-1.5 text-xs font-medium text-white ring-1 ring-white/15 hover:bg-black/85"
+          >
+            Full screen
+          </button>
+        </div>
+      )}
     </div>
   )
 }

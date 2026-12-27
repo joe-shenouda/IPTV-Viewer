@@ -1,11 +1,12 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
 import { useDropzone } from 'react-dropzone'
 import { VideoPlayer } from './components/VideoPlayer'
-import { Tv, Upload, Film, Star, Search, AlertTriangle, ExternalLink, History, Download, WifiOff, Share2, CalendarClock } from 'lucide-react'
-import { parseM3U, channelGroupKey, groupChannels, type Channel, type GroupMode } from './lib/m3u'
+import { Tv, Upload, Film, Star, Search, AlertTriangle, ExternalLink, History, Download, WifiOff, Share2, CalendarClock, LayoutGrid, Timer, Volume2, VolumeX, X } from 'lucide-react'
+import { parseM3U, serializeM3U, channelGroupKey, groupChannels, type Channel, type GroupMode } from './lib/m3u'
 import { buildRelayUrl, DEFAULT_RELAY_TEMPLATE, isValidRelayTemplate, RELAY_STORAGE_KEY } from './lib/relay'
 import { addRecent, parseRecents, RECENTS_KEY, type RecentChannel } from './lib/recents'
-import { parseXmltv, programmesForChannel, formatEpgTime, type EpgProgramme } from './lib/epg'
+import { parseXmltv, programmesForChannel, formatEpgTime, programmeProgress, type EpgProgramme } from './lib/epg'
+import { addToMultiView, removeFromMultiView, setSoloAudio, parseMultiViewStorage, MULTIVIEW_STORAGE_KEY, type MultiViewState } from './lib/multiview'
 
 const FAVORITES_KEY = 'iptv-favorites-v1'
 const EPG_KEY = 'iptv-epg-url'
@@ -122,9 +123,38 @@ function App() {
   const [relayFailed, setRelayFailed] = useState(false)
   const [relayFailMessage, setRelayFailMessage] = useState('')
   const [relayError, setRelayError] = useState('')
+  const [multiViewMode, setMultiViewMode] = useState(false)
+  const [multiView, setMultiView] = useState<MultiViewState>(() => {
+    try { return parseMultiViewStorage(localStorage.getItem(MULTIVIEW_STORAGE_KEY)) }
+    catch { return { slots: [], soloUrl: null } }
+  })
+  const [sleepMinutes, setSleepMinutes] = useState<number>(0)
   const probeSeq = useRef(0)
   const listRef = useRef<HTMLDivElement>(null)
   const activeSource = SOURCES.find((s) => s.id === sourceId) ?? null
+
+  const updateMultiView = useCallback((updater: (prev: MultiViewState) => MultiViewState) => {
+    setMultiView((prev) => {
+      const next = updater(prev)
+      try { localStorage.setItem(MULTIVIEW_STORAGE_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+      return next
+    })
+  }, [])
+
+  const pinToQuadWall = useCallback((channel: Channel) => {
+    updateMultiView((prev) => addToMultiView(prev, channel))
+    setMultiViewMode(true)
+  }, [updateMultiView])
+
+  useEffect(() => {
+    if (sleepMinutes <= 0) return
+    const timer = window.setTimeout(() => {
+      document.querySelectorAll('video').forEach((v) => v.pause())
+      setSleepMinutes(0)
+      setStatus('Sleep timer paused playback.')
+    }, sleepMinutes * 60000)
+    return () => window.clearTimeout(timer)
+  }, [sleepMinutes])
 
   // Selecting a channel: for http:// streams on an https page, first probe whether the same stream answers on https://.
   const activateChannel = useCallback((channel: Channel | null) => {
@@ -430,14 +460,24 @@ function App() {
       } else if (event.key === 'm' || event.key === 'M') {
         const video = document.querySelector('video') as HTMLVideoElement | null
         if (video) video.muted = !video.muted
-      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      } else if (event.key === 'p' || event.key === 'P') {
+        const video = document.querySelector('video') as (HTMLVideoElement & { requestPictureInPicture?: () => Promise<unknown> }) | null
+        if (video && document.pictureInPictureEnabled) {
+          if (document.pictureInPictureElement) void document.exitPictureInPicture().catch(() => { /* ignore */ })
+          else if (typeof video.requestPictureInPicture === 'function') void video.requestPictureInPicture().catch(() => { /* ignore */ })
+        }
+      } else if (event.key === 'q' || event.key === 'Q') {
+        setMultiViewMode((v) => !v)
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'j' || event.key === 'J' || event.key === 'k' || event.key === 'K') {
         const list = filteredRef.current
         if (list.length === 0) return
         event.preventDefault()
+        const down = event.key === 'ArrowDown' || event.key === 'j' || event.key === 'J'
         const idx = currentChannel ? list.findIndex((c) => c.url === currentChannel.url) : -1
-        const nextIdx = event.key === 'ArrowDown' ? (idx < 0 ? 0 : Math.min(list.length - 1, idx + 1)) : (idx < 0 ? list.length - 1 : Math.max(0, idx - 1))
+        const nextIdx = down ? (idx < 0 ? 0 : Math.min(list.length - 1, idx + 1)) : (idx < 0 ? list.length - 1 : Math.max(0, idx - 1))
         const next = list[nextIdx]
         if (next) {
+          setMultiViewMode(false)
           activateChannel(next)
           setScrollTop(Math.max(0, nextIdx * ITEM_HEIGHT - 120))
           if (listRef.current) listRef.current.scrollTop = Math.max(0, nextIdx * ITEM_HEIGHT - 120)
@@ -496,7 +536,20 @@ function App() {
   const visible = filtered.slice(start, start + RENDER_WINDOW)
 
   const selectChannel = (channel: Channel) => {
+    setMultiViewMode(false)
     activateChannel(channel)
+  }
+
+  const exportCurrentM3U = () => {
+    const list = filtered.length > 0 ? filtered : channels
+    if (list.length === 0) return
+    const blob = new Blob([serializeM3U(list)], { type: 'audio/x-mpegurl;charset=utf-8' })
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(blob)
+    link.download = favoritesOnly ? 'iptv-favourites.m3u' : 'iptv-playlist.m3u'
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+    setFavMessage('Exported ' + list.length + ' channel(s) as .m3u')
   }
 
   const handlePlaying = useCallback(() => {
@@ -604,12 +657,12 @@ function App() {
         <h1 className="text-2xl font-bold flex items-center">
           <Tv className="mr-2" /> Full Screen TV Viewer
         </h1>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="Playlist source"
             value={sourceId}
             onChange={(e) => onSourceChange(e.target.value)}
-            className="bg-gray-700 border border-gray-600 rounded px-2 py-2 text-sm max-w-[300px] outline-none focus:ring-2 focus:ring-blue-500"
+            className="bg-gray-700 border border-gray-600 rounded px-2 py-2 text-sm max-w-[260px] outline-none focus:ring-2 focus:ring-blue-500"
           >
             {sourceId === 'upload' && <option value="upload" disabled>Uploaded file (local)</option>}
             {SOURCE_GROUPS.map((group) => (
@@ -622,19 +675,42 @@ function App() {
           </select>
           <button
             onClick={() => { setSourceId('all'); void loadSource(DEFAULT_SOURCE) }}
-            className="bg-green-700 hover:bg-green-800 px-4 py-2 rounded flex items-center"
+            className="bg-green-700 hover:bg-green-800 px-3 py-2 rounded flex items-center text-sm"
           >
-            <Tv className="mr-2" /> TV
+            <Tv className="mr-1.5 w-4 h-4" /> TV
           </button>
           <button
             onClick={() => { setSourceId('movies'); void loadSource(SOURCES.find((s) => s.id === 'movies') as PlaylistSource) }}
-            className="bg-red-700 hover:bg-red-800 px-4 py-2 rounded flex items-center"
+            className="bg-red-700 hover:bg-red-800 px-3 py-2 rounded flex items-center text-sm"
           >
-            <Film className="mr-2" /> Movies
+            <Film className="mr-1.5 w-4 h-4" /> Movies
           </button>
+          <button
+            type="button"
+            onClick={() => setMultiViewMode((v) => !v)}
+            aria-pressed={multiViewMode}
+            title="Toggle 2x2 Broadcast Quad Wall (Q)"
+            className={'px-3 py-2 rounded flex items-center text-sm ' + (multiViewMode ? 'bg-sky-500 text-gray-950 font-semibold' : 'bg-gray-700 hover:bg-gray-600 text-white')}
+          >
+            <LayoutGrid className="mr-1.5 w-4 h-4" /> Quad Wall ({multiView.slots.length}/4)
+          </button>
+          <label className="flex items-center gap-1 rounded bg-gray-700 px-2.5 py-2 text-xs text-gray-200" title="Auto-pause sleep timer">
+            <Timer className="w-3.5 h-3.5 text-sky-300" />
+            <select
+              aria-label="Sleep timer"
+              value={sleepMinutes}
+              onChange={(e) => setSleepMinutes(Number(e.target.value))}
+              className="bg-transparent text-xs text-white outline-none"
+            >
+              <option value={0} className="bg-gray-800">Sleep: Off</option>
+              <option value={15} className="bg-gray-800">Sleep: 15m</option>
+              <option value={30} className="bg-gray-800">Sleep: 30m</option>
+              <option value={60} className="bg-gray-800">Sleep: 60m</option>
+            </select>
+          </label>
           {installPrompt && (
-            <button type="button" onClick={() => { void handleInstall() }} className="bg-indigo-500 hover:bg-indigo-600 px-4 py-2 rounded flex items-center">
-              <Download className="mr-2" /> Install app
+            <button type="button" onClick={() => { void handleInstall() }} className="bg-indigo-500 hover:bg-indigo-600 px-3 py-2 rounded flex items-center text-sm">
+              <Download className="mr-1.5 w-4 h-4" /> Install app
             </button>
           )}
           {offline && (
@@ -645,9 +721,9 @@ function App() {
           <button
             type="button"
             onClick={open}
-            className="bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded flex items-center"
+            className="bg-blue-600 hover:bg-blue-700 px-3 py-2 rounded flex items-center text-sm"
           >
-            <Upload className="mr-2" /> Upload M3U
+            <Upload className="mr-1.5 w-4 h-4" /> Upload M3U
           </button>
         </div>
       </header>
@@ -722,7 +798,12 @@ function App() {
                 <CalendarClock className="w-3 h-3 mr-1" /> TV guide
               </button>
               {epgInfo.now && (
-                <span className="truncate text-emerald-300" title={epgInfo.now.title}>Now: {epgInfo.now.title} ({formatEpgTime(epgInfo.now.start)}-{formatEpgTime(epgInfo.now.stop)})</span>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-emerald-300" title={epgInfo.now.title}>Now: {epgInfo.now.title} ({formatEpgTime(epgInfo.now.start)}-{formatEpgTime(epgInfo.now.stop)})</div>
+                  <div className="mt-0.5 h-1 w-full rounded bg-gray-700 overflow-hidden">
+                    <div className="h-full bg-emerald-400" style={{ width: programmeProgress(epgInfo.now, nowMs) + '%' }} />
+                  </div>
+                </div>
               )}
               {!epgInfo.now && currentChannel && epgProgrammes.length > 0 && (
                 <span className="text-gray-400">No guide data for this channel</span>
@@ -734,6 +815,7 @@ function App() {
                 Import favs
                 <input type="file" accept="application/json,.json" className="hidden" onChange={(e) => { importFavorites(e.target.files?.[0]); e.target.value = '' }} />
               </label>
+              <button type="button" onClick={exportCurrentM3U} disabled={channels.length === 0} className="rounded bg-gray-700 px-2 py-1 text-sky-300 hover:bg-gray-600 disabled:opacity-40" title="Export current view as .m3u playlist">Export .m3u</button>
               {favMessage && <span className="text-gray-400">{favMessage}</span>}
             </div>
             <div className="flex gap-1">
@@ -771,7 +853,8 @@ function App() {
               <ul style={{ height: total * ITEM_HEIGHT, position: 'relative' }}>
                 {visible.map((channel, i) => {
                   const index = start + i
-                  const active = currentChannel?.url === channel.url
+                  const active = !multiViewMode && currentChannel?.url === channel.url
+                  const inWall = multiView.slots.some((s) => s.url === channel.url)
                   const fav = favorites.has(channel.url)
                   return (
                     <li
@@ -795,6 +878,15 @@ function App() {
                         {isInsecureUrl(channel.url) && (
                           <span className="ml-2 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] uppercase text-amber-300">http</span>
                         )}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={'Pin ' + channel.name + ' to Quad Wall'}
+                        title={inWall ? 'In Quad Wall (click to open)' : 'Pin to 2x2 Quad Wall'}
+                        onClick={() => pinToQuadWall(channel)}
+                        className={'p-1.5 shrink-0 ' + (inWall ? 'text-sky-400' : 'text-gray-400 hover:text-sky-300')}
+                      >
+                        <LayoutGrid className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
@@ -869,6 +961,90 @@ function App() {
           </div>
         </div>
         <div ref={playerBoxRef} className="w-3/4 relative bg-black">
+          {multiViewMode ? (
+            <div className="h-full w-full p-2 bg-gray-950 flex flex-col gap-2">
+              <div className="flex items-center justify-between px-2 py-1 text-xs text-gray-300 bg-gray-900 rounded-lg border border-gray-800">
+                <span className="font-semibold text-sky-300">2×2 Broadcast Quad Wall ({multiView.slots.length}/4 active) — click a stream&apos;s audio icon to solo</span>
+                <div className="flex gap-2">
+                  {multiView.slots.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => updateMultiView(() => ({ slots: [], soloUrl: null }))}
+                      className="rounded bg-gray-800 px-2 py-1 hover:bg-gray-700 text-gray-200"
+                    >
+                      Clear wall
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setMultiViewMode(false)}
+                    className="rounded bg-sky-600 px-2 py-1 hover:bg-sky-500 text-white"
+                  >
+                    Single view
+                  </button>
+                </div>
+              </div>
+              {multiView.slots.length === 0 ? (
+                <div className="flex-1 flex items-center justify-center text-center text-gray-400 p-6">
+                  <div>
+                    <LayoutGrid className="w-10 h-10 mx-auto mb-2 text-sky-400/70" />
+                    <p className="text-base font-medium text-gray-200">Quad Wall is empty</p>
+                    <p className="text-xs mt-1">Click the grid icon next to up to 4 channels in the sidebar to monitor them simultaneously.</p>
+                  </div>
+                </div>
+              ) : (
+                <div className={'flex-1 grid gap-2 min-h-0 ' + (multiView.slots.length === 1 ? 'grid-cols-1' : 'grid-cols-2 grid-rows-2')}>
+                  {multiView.slots.map((slot) => {
+                    const isSolo = multiView.soloUrl === slot.url
+                    const tileSrc = isMixedContent(slot.url) && relayTemplate.trim()
+                      ? buildRelayUrl(relayTemplate, slot.url)
+                      : (isMixedContent(slot.url) ? toHttps(slot.url) : slot.url)
+                    return (
+                      <div key={slot.url} className={'relative rounded-lg overflow-hidden bg-black border ' + (isSolo ? 'border-sky-400' : 'border-gray-800')}>
+                        <VideoPlayer
+                          src={tileSrc}
+                          forcedMuted={!isSolo}
+                          compact
+                          onPlaying={() => { /* handled per tile */ }}
+                          onError={() => { /* non-blocking in quad wall */ }}
+                        />
+                        <div className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-1 bg-gradient-to-b from-black/85 to-transparent px-2 py-1.5 text-xs">
+                          <span className="truncate font-semibold text-white">{slot.name}</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              title={isSolo ? 'Audio active' : 'Solo audio on this stream'}
+                              onClick={() => updateMultiView((prev) => setSoloAudio(prev, slot.url))}
+                              className={'rounded p-1 ' + (isSolo ? 'bg-sky-500 text-gray-950' : 'bg-black/60 text-gray-300 hover:bg-black/90')}
+                            >
+                              {isSolo ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                            </button>
+                            <button
+                              type="button"
+                              title="Expand to single view"
+                              onClick={() => selectChannel(slot)}
+                              className="rounded bg-black/60 px-1.5 py-0.5 text-[10px] text-gray-200 hover:bg-black/90"
+                            >
+                              Expand
+                            </button>
+                            <button
+                              type="button"
+                              title="Remove from Quad Wall"
+                              onClick={() => updateMultiView((prev) => removeFromMultiView(prev, slot.url))}
+                              className="rounded bg-black/60 p-1 text-gray-300 hover:bg-red-700 hover:text-white"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+          <>
           {currentChannel && (
             <button
               type="button"
@@ -982,6 +1158,8 @@ function App() {
                 <p className="text-gray-400">{channels.length > 0 ? 'Pick a channel in the list on the left - playback starts when you click it.' : 'Pick a source above or upload an M3U file.'}</p>
               </div>
             </div>
+          )}
+          </>
           )}
         </div>
       </main>
